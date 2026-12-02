@@ -2,7 +2,7 @@
 pkgname=mithril-viewer-git
 _pkgname=mithril-viewer
 _appid=io.github.pzwt4cc.mithril-viewer
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Fast, minimal GPU-accelerated image viewer'
 arch=('x86_64' 'aarch64')

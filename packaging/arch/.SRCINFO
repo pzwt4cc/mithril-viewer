@@ -1,6 +1,6 @@
 pkgbase = mithril-viewer-git
 	pkgdesc = Fast, minimal GPU-accelerated image viewer
-	pkgver = 0.1.0
+	pkgver = 0.2.0
 	pkgrel = 1
 	url = https://github.com/pzwt4cc/mithril-viewer
 	arch = x86_64
