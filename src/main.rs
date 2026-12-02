@@ -292,6 +292,8 @@ struct App {
     last_nav: Option<Instant>,
     header_dirty: bool,
     sidebar_dirty: bool,
+    sidebar_scroll: f32,
+    sidebar_scroll_target: f32,
     menu_dirty: bool,
     last_frame: Instant,
     last_vp: (u32, u32),
@@ -372,6 +374,8 @@ impl App {
             last_nav: None,
             header_dirty: true,
             sidebar_dirty: true,
+            sidebar_scroll: 0.0,
+            sidebar_scroll_target: 0.0,
             menu_dirty: false,
             last_frame: Instant::now(),
             last_vp: (0, 0),
@@ -435,6 +439,7 @@ impl App {
             w.scale_factor() as f32,
             self.side.v,
         );
+        lay.sidebar_scroll = self.sidebar_scroll;
         lay.empty = self.image.is_none();
         lay.header_visible = !self.header_hidden && !self.crop_active();
         Some(lay)
@@ -1709,7 +1714,19 @@ impl App {
             self.toast = None;
         }
 
-        let Some(lay) = self.layout() else { return };
+        let Some(mut lay) = self.layout() else { return };
+        let max_side_scroll = lay.sidebar_max_scroll();
+        self.sidebar_scroll_target = self.sidebar_scroll_target.clamp(0.0, max_side_scroll);
+        if (self.sidebar_scroll_target - self.sidebar_scroll).abs() > 0.1 {
+            let factor = 1.0 - (-24.0 * dt).exp();
+            self.sidebar_scroll += (self.sidebar_scroll_target - self.sidebar_scroll) * factor;
+            self.sidebar_dirty = true;
+            busy = true;
+        } else if self.sidebar_scroll != self.sidebar_scroll_target {
+            self.sidebar_scroll = self.sidebar_scroll_target;
+            self.sidebar_dirty = true;
+        }
+        lay.sidebar_scroll = self.sidebar_scroll;
         let (w, h) = lay.win;
         if w == 0 || h == 0 {
             return;
@@ -2425,6 +2442,11 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some(gpu) = &mut self.gpu {
                     gpu.resize(size.width, size.height);
                 }
+                if self.settings_open {
+                    self.open_settings();
+                } else {
+                    self.close_menu();
+                }
                 self.header_dirty = true;
                 self.sidebar_dirty = true;
                 self.redraw();
@@ -2464,6 +2486,27 @@ impl ApplicationHandler<UserEvent> for App {
                         return;
                     }
                     self.close_menu();
+                    return;
+                }
+                if self.sidebar_open()
+                    && !self.crop_active()
+                    && let Some(lay) = self.layout()
+                    && lay.on_sidebar(self.cursor)
+                {
+                    let max_scroll = lay.sidebar_max_scroll();
+                    if max_scroll > 0.0 {
+                        let steps = match delta {
+                            MouseScrollDelta::LineDelta(_, y) => y,
+                            MouseScrollDelta::PixelDelta(p) => p.y as f32 / (36.0 * scale),
+                        };
+                        let old = self.sidebar_scroll_target;
+                        self.sidebar_scroll_target =
+                            (self.sidebar_scroll_target - steps * 36.0 * scale).clamp(0.0, max_scroll);
+                        if (old - self.sidebar_scroll_target).abs() > 0.1 {
+                            self.update_pointer();
+                            self.redraw();
+                        }
+                    }
                     return;
                 }
                 let (can_pan_x, can_pan_y) = self

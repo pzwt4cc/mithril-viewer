@@ -23,7 +23,7 @@ pub const ROW_H: f32 = 50.0;
 pub const CARD_ROWS: [usize; 4] = [1, 1, 3, 2];
 pub const SHADOW_PAD: f32 = 10.0;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit {
     Info,
     Close,
@@ -47,6 +47,7 @@ pub struct Layout {
     pub top_h: i32,
     pub sidebar_w: i32,
     pub sidebar_full: i32,
+    pub sidebar_scroll: f32,
     pub empty: bool,
     pub header_visible: bool,
 }
@@ -60,6 +61,7 @@ impl Layout {
             top_h: (TOP_H * scale).round() as i32,
             sidebar_w: (full as f32 * frac).round() as i32,
             sidebar_full: full,
+            sidebar_scroll: 0.0,
             empty: false,
             header_visible: true,
         }
@@ -132,12 +134,27 @@ impl Layout {
         self.sidebar_full as f32 - (PANEL_L + PANEL_R) * self.scale
     }
 
-    pub fn panel_h(&self) -> f32 {
+    pub fn panel_content_h(&self) -> f32 {
         let rows = CARD_ROWS.iter().sum::<usize>() as f32;
         let groups = (CARD_ROWS.len() - 1) as f32;
-        let content = (2.0 * PAD + groups * GROUP_GAP + rows * ROW_H) * self.scale;
+        (2.0 * PAD + groups * GROUP_GAP + rows * ROW_H) * self.scale
+    }
+
+    pub fn panel_h(&self) -> f32 {
         let avail = (self.win.1 as i32 - self.top_h) as f32 - PANEL_B * self.scale;
-        content.min(avail).max(0.0)
+        self.panel_content_h().min(avail).max(0.0)
+    }
+
+    pub fn sidebar_max_scroll(&self) -> f32 {
+        (self.panel_content_h() - self.panel_h()).max(0.0)
+    }
+
+    pub fn on_sidebar(&self, p: (f64, f64)) -> bool {
+        self.sidebar_w > 0
+            && p.0 >= (self.win.0 as i32 - self.sidebar_w) as f64
+            && p.0 <= self.win.0 as f64
+            && p.1 >= self.top_h as f64
+            && p.1 <= self.win.1 as f64
     }
 
     pub fn card_x(&self) -> f32 {
@@ -156,7 +173,7 @@ impl Layout {
     pub fn folder_btn_center(&self) -> (f32, f32) {
         (
             self.card_x() + self.card_w() - (BTN_S / 2.0 + 2.0) * self.scale,
-            self.group_y(1) + ROW_H * self.scale / 2.0,
+            self.group_y(1) - self.sidebar_scroll + ROW_H * self.scale / 2.0,
         )
     }
 
@@ -257,8 +274,15 @@ impl Layout {
             Some(Hit::Start)
         } else if self.empty && inside(self.start_btn2()) {
             Some(Hit::StartFolder)
-        } else if self.sidebar_w == self.sidebar_full && near(self.folder_btn_center()) {
-            Some(Hit::OpenFolder)
+        } else if self.sidebar_w == self.sidebar_full {
+            let fc = self.folder_btn_center();
+            let top = self.top_h as f32 + PAD * self.scale * 0.5;
+            let bot = self.top_h as f32 + self.panel_h() - PAD * self.scale * 0.5;
+            if fc.1 >= top && fc.1 <= bot && near(fc) {
+                Some(Hit::OpenFolder)
+            } else {
+                None
+            }
         } else {
             None
         }
@@ -278,5 +302,22 @@ mod tests {
         assert!(lay.hit((close.0 as f64, close.1 as f64)) == Some(Hit::Close));
         lay.header_visible = false;
         assert!(lay.hit((close.0 as f64, close.1 as f64)).is_none());
+    }
+
+    #[test]
+    fn sidebar_scroll_moves_folder_button_and_clamps_hit() {
+        let mut lay = Layout::new((1000, 320), 1.0, 1.0);
+        assert!(lay.sidebar_max_scroll() > 0.0);
+        let before = lay.folder_btn_center();
+        assert_eq!(
+            lay.hit((before.0 as f64, before.1 as f64)),
+            Some(Hit::OpenFolder)
+        );
+        lay.sidebar_scroll = lay.sidebar_max_scroll();
+        let after = lay.folder_btn_center();
+        assert!(after.1 < before.1);
+        if after.1 < lay.top_h as f32 + PAD * 0.5 {
+            assert_eq!(lay.hit((after.0 as f64, after.1 as f64)), None);
+        }
     }
 }

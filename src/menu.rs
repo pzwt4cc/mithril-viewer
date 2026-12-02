@@ -396,9 +396,6 @@ impl Menu {
         let max_w = (win.0 as i32 - 2 * margin).max(120);
         let w = ((base_w * scale).round() as i32).min(max_w);
 
-        let max_h = (win.1 as i32 - 2 * margin).max((ITEM_H * 2.0 * scale).round() as i32);
-        let h = (content_h.round() as i32).min(max_h);
-
         let x = if align_right {
             (anchor.0 - w).clamp(margin, (win.0 as i32 - w - margin).max(margin))
         } else {
@@ -409,11 +406,21 @@ impl Menu {
             ax.clamp(margin, (win.0 as i32 - w - margin).max(margin))
         };
 
-        let mut ay = anchor.1;
-        if ay + h > win.1 as i32 - margin && anchor.1 - h >= margin {
-            ay = anchor.1 - h;
-        }
-        let y = ay.clamp(margin, (win.1 as i32 - h - margin).max(margin));
+        let (y, h) = if align_right {
+            let y = anchor.1.clamp(margin, (win.1 as i32 - margin).max(margin));
+            let avail_h = (win.1 as i32 - y - margin).max(1);
+            let h = (content_h.round() as i32).min(avail_h).max(1);
+            (y, h)
+        } else {
+            let max_h = (win.1 as i32 - 2 * margin).max((ITEM_H * 2.0 * scale).round() as i32);
+            let h = (content_h.round() as i32).min(max_h);
+            let mut ay = anchor.1;
+            if ay + h > win.1 as i32 - margin && anchor.1 - h >= margin {
+                ay = anchor.1 - h;
+            }
+            let y = ay.clamp(margin, (win.1 as i32 - h - margin).max(margin));
+            (y, h)
+        };
 
         let fades = vec![Fade::new(0.0); entries.len()];
         Self {
@@ -574,9 +581,7 @@ impl Menu {
             let old = sub.scroll_target;
             sub.scroll_target =
                 (sub.scroll_target - dy * 36.0 * self.scale).clamp(0.0, max_scroll);
-            if (old - sub.scroll_target).abs() > 0.1 {
-                return true;
-            }
+            return (old - sub.scroll_target).abs() > 0.1;
         }
 
         if self.content_h > self.h as f32 {
@@ -1003,6 +1008,17 @@ mod tests {
         let entries = context_entries(DeleteMode::Trash, false);
         let mut menu = Menu::new(entries, (50, 50), (300, 200), 1.0, false);
         assert!(menu.h <= 200);
+        assert!(menu.content_h > menu.h as f32);
+        assert!(menu.scroll(-2.0));
+        assert!(menu.scroll_target > 0.0);
+    }
+
+    #[test]
+    fn test_settings_menu_scrolls_below_header_in_small_window() {
+        let entries = settings_entries(ThemeMode::System, None, DeleteMode::Trash, 100);
+        let mut menu = Menu::new(entries, (400, 58), (420, 220), 1.0, true);
+        assert_eq!(menu.y, 58);
+        assert!(menu.y + menu.h <= 214);
         assert!(menu.content_h > menu.h as f32);
         assert!(menu.scroll(-2.0));
         assert!(menu.scroll_target > 0.0);

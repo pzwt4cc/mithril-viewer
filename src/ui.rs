@@ -235,6 +235,11 @@ pub fn draw_sidebar(
     surface(cv, px, py, pw, ph, R_PANEL * s, s);
 
     let Some(info) = info else { return };
+    let clip_pad = (crate::layout::PAD * s * 0.5).round() as i32;
+    let clip_y = py.round() as i32 + clip_pad;
+    let clip_h = (ph.round() as i32 - 2 * clip_pad).max(0);
+    cv.clip = Some([px.round() as i32, clip_y, pw.round() as i32, clip_h]);
+
     let groups: [Vec<(&str, &str)>; 4] = [
         vec![(tr("info.name"), info.name.as_str())],
         vec![(tr("info.folder"), info.folder.as_str())],
@@ -250,7 +255,7 @@ pub fn draw_sidebar(
     ];
     let (cx0, cw) = (lay.card_x(), lay.card_w());
     for (n, rows) in groups.iter().enumerate() {
-        let y0 = lay.group_y(n);
+        let y0 = lay.group_y(n) - lay.sidebar_scroll;
         if n > 0 {
             cv.fill_rect(
                 cx0 as i32,
@@ -282,6 +287,22 @@ pub fn draw_sidebar(
     let ic = lerp(t.dim, t.text, ff);
     cv.round_rect(fx - 7.0 * s, fy - 3.5 * s, 14.0 * s, 10.0 * s, 2.0 * s, ic);
     cv.round_rect(fx - 7.0 * s, fy - 6.5 * s, 6.0 * s, 4.0 * s, 1.5 * s, ic);
+
+    cv.clip = None;
+
+    let content_h = lay.panel_content_h();
+    if content_h > ph + 0.5 {
+        let track_y = py + crate::layout::PAD * s;
+        let track_h = (ph - 2.0 * crate::layout::PAD * s).max(1.0);
+        let ratio = (ph / content_h).clamp(0.12, 1.0);
+        let thumb_h = (track_h * ratio).max(14.0 * s);
+        let max_scroll = (content_h - ph).max(1.0);
+        let thumb_y =
+            track_y + (track_h - thumb_h) * (lay.sidebar_scroll / max_scroll).clamp(0.0, 1.0);
+        let thumb_x = px + pw - 5.5 * s;
+        let thumb_w = 2.5 * s;
+        cv.round_rect_alpha(thumb_x, thumb_y, thumb_w, thumb_h, 1.25 * s, t.dim, 0.45);
+    }
 }
 
 pub fn draw_start(
