@@ -41,5 +41,5 @@ modules:
       - type: git
         url: https://github.com/pzwt4cc/mithril-viewer.git
         tag: v0.2.0
-        commit: eb2cadc4a461890e474ae04f65930c86f5d0b19f
+        commit: 5e47e6c974ea9738a470cfa3ada72daffc475a64
       - cargo-sources.json

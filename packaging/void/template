@@ -1,6 +1,6 @@
 # Template file for 'mithril-viewer'
 pkgname=mithril-viewer
-version=0.2.0
+version=0.22.0
 revision=1
 build_style=cargo
 hostmakedepends="pkg-config"
@@ -11,7 +11,7 @@ maintainer="pzwt4cc <dotsenkoviktor8t@gmail.com>"
 license="MIT, OFL-1.1"
 homepage="https://github.com/pzwt4cc/mithril-viewer"
 distfiles="https://github.com/pzwt4cc/mithril-viewer/archive/refs/tags/v${version}.tar.gz"
-checksum=f5b9bd794969ee431c4553a12d26f3ae05b384085b3a267e6bb2dee7172f1531
+checksum=7e83526b2f71f9df7612419f50db7277fa522e6e2cbc7b9f8a88864898aa233b
 
 post_install() {
 	local appid="io.github.pzwt4cc.mithril-viewer"
