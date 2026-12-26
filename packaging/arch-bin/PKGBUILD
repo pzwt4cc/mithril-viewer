@@ -2,7 +2,7 @@
 pkgname=mithril-viewer-bin
 _pkgname=mithril-viewer
 _appid=io.github.pzwt4cc.mithril-viewer
-pkgver=0.2.3
+pkgver=0.2.4
 pkgrel=1
 pkgdesc='Fast, minimal GPU-accelerated image viewer (prebuilt binary)'
 arch=('x86_64' 'aarch64')
@@ -33,8 +33,8 @@ conflicts=("$_pkgname")
 options=('!strip' '!debug')
 source_x86_64=("${_pkgname}-${pkgver}-linux-x86_64.tar.gz::${url}/releases/download/v${pkgver}/${_pkgname}-${pkgver}-linux-x86_64.tar.gz")
 source_aarch64=("${_pkgname}-${pkgver}-linux-aarch64.tar.gz::${url}/releases/download/v${pkgver}/${_pkgname}-${pkgver}-linux-aarch64.tar.gz")
-sha256sums_x86_64=('3d3033ee67ac396a23af01f204ba8b502eb902c8b31a07d4acd98be5211b1902')
-sha256sums_aarch64=('9b7012a15c47b89f1482e0d29dfeda2629a9a81010a3b32c5b6c81a2ce664b0f')
+sha256sums_x86_64=('253a144c1110d5c02578e752bb5d28bf88b00de50ca27e27ec29b6d678046dbe')
+sha256sums_aarch64=('3dedb242e6f419a42d511098831342c775f488f617e79294a7cc42e3c087dc92')
 
 package() {
   local dir="${_pkgname}-${pkgver}-linux-${CARCH}"
