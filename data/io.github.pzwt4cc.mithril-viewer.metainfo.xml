@@ -69,6 +69,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.5" date="2026-12-29">
+      <description>
+        <p>Moved large-image reload, copy, crop, save, print, and wallpaper work off the UI thread with header-only JPEG dimension checks in prefetch; added atomic image saves, SVG/gzip and animation memory limits, MemAvailable-based RGB8 allocation checks, private temporary PDF files for printing, safer wallpaper URI/path handling, worker panic recovery with unwind enabled, and basic CLI flags (--help, --version, --fullscreen, --fit, --theme, --lang, and directory open).</p>
+      </description>
+    </release>
     <release version="0.2.4" date="2026-12-26">
       <description>
         <p>Added Simplified Chinese localization with localized desktop and AppStream metadata and gettext-aligned LANGUAGE precedence, polished the loading spinner with a 150 ms delay, fixed rapid navigation indexing and startup panic handling during async loads, and added prebuilt Arch Linux packaging (mithril-viewer-bin).</p>
