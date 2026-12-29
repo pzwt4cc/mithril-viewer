@@ -1,6 +1,6 @@
 pkgbase = mithril-viewer-bin
 	pkgdesc = Fast, minimal GPU-accelerated image viewer (prebuilt binary)
-	pkgver = 0.2.4
+	pkgver = 0.2.5
 	pkgrel = 1
 	url = https://github.com/pzwt4cc/mithril-viewer
 	arch = x86_64
@@ -27,9 +27,9 @@ pkgbase = mithril-viewer-bin
 	conflicts = mithril-viewer
 	options = !strip
 	options = !debug
-	source_x86_64 = mithril-viewer-0.2.4-linux-x86_64.tar.gz::https://github.com/pzwt4cc/mithril-viewer/releases/download/v0.2.4/mithril-viewer-0.2.4-linux-x86_64.tar.gz
-	sha256sums_x86_64 = 253a144c1110d5c02578e752bb5d28bf88b00de50ca27e27ec29b6d678046dbe
-	source_aarch64 = mithril-viewer-0.2.4-linux-aarch64.tar.gz::https://github.com/pzwt4cc/mithril-viewer/releases/download/v0.2.4/mithril-viewer-0.2.4-linux-aarch64.tar.gz
-	sha256sums_aarch64 = 3dedb242e6f419a42d511098831342c775f488f617e79294a7cc42e3c087dc92
+	source_x86_64 = mithril-viewer-0.2.5-linux-x86_64.tar.gz::https://github.com/pzwt4cc/mithril-viewer/releases/download/v0.2.5/mithril-viewer-0.2.5-linux-x86_64.tar.gz
+	sha256sums_x86_64 = 583d05ea86d1d1aadfbfc2b997cbc8c9f521e4ae99b6752335976e7159366fd8
+	source_aarch64 = mithril-viewer-0.2.5-linux-aarch64.tar.gz::https://github.com/pzwt4cc/mithril-viewer/releases/download/v0.2.5/mithril-viewer-0.2.5-linux-aarch64.tar.gz
+	sha256sums_aarch64 = 0795d09a158c61e9217cb5e5927b3ffb13ba97f2f11233e680cd32e454743374
 
 pkgname = mithril-viewer-bin
