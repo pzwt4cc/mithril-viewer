@@ -141,6 +141,8 @@ struct Toast {
 
 enum UserEvent {
     Printed(Result<bool, String>),
+    Copied(CopyDone),
+    WorkDone(u64, Box<WorkResult>),
     Picked(Option<PathBuf>),
     PickedFolder(Option<PathBuf>),
     Prefetched(u64, PathBuf, Box<loader::Loaded>),
@@ -316,6 +318,9 @@ struct App {
     gesture_rotation: f32,
     wayland_gestures: Option<WaylandGestures>,
     pending_load: Option<PendingLoad>,
+    pending_work: Option<PendingWork>,
+    copying: Option<Instant>,
+    work_seq: u64,
     load_seq: Arc<AtomicU64>,
     load_lock: Arc<Mutex<()>>,
     spinner_phase: f32,
@@ -353,6 +358,93 @@ struct PendingLoad {
     path: PathBuf,
     mode: LoadMode,
     started_at: Instant,
+}
+
+struct PendingWork {
+    id: u64,
+    kind: WorkKind,
+    started_at: Instant,
+}
+
+struct CopyDone {
+    clipboard: Option<arboard::Clipboard>,
+    result: Result<String, String>,
+}
+
+enum WorkKind {
+    Crop,
+    SaveCopy(SaveCopyGoal),
+    Overwrite,
+}
+
+#[derive(Clone, Copy)]
+enum SaveCopyGoal {
+    FinishAfter,
+    CropCopy,
+}
+
+enum WorkResult {
+    Crop(Result<Box<CropOutcome>, String>),
+    SaveCopy(SaveCopyDone),
+    Overwrite(OverwriteDone),
+}
+
+struct CropJob {
+    path: PathBuf,
+    rect: [f32; 4],
+    rotation: u8,
+    flipped: bool,
+    image: Option<RgbaImage>,
+    src: Option<Source>,
+    info: Option<Info>,
+    modified: bool,
+    cropped: bool,
+    max_tex: u32,
+}
+
+enum CropOutcome {
+    Full {
+        image: RgbaImage,
+        texture: Option<RgbaImage>,
+        backup: CropBackup,
+        rotated_or_flipped: bool,
+    },
+    Cropped {
+        image: RgbaImage,
+        texture: Option<RgbaImage>,
+        backup: CropBackup,
+    },
+}
+
+struct SaveCopyJob {
+    src_path: PathBuf,
+    out_path: PathBuf,
+    fmt: ImageFormat,
+    direct: bool,
+    rotation: u8,
+    flipped: bool,
+    image: Option<RgbaImage>,
+}
+
+struct SaveCopyDone {
+    result: Result<PathBuf, String>,
+    image: Option<RgbaImage>,
+}
+
+struct OverwriteJob {
+    path: PathBuf,
+    fmt: ImageFormat,
+    rotation: u8,
+    flipped: bool,
+    image: Option<RgbaImage>,
+    max_tex: u32,
+}
+
+struct OverwriteDone {
+    result: Result<(), String>,
+    image: Option<RgbaImage>,
+    transformed: bool,
+    texture: Option<RgbaImage>,
 }
 
 fn prepare_texture(img: &RgbaImage, max_tex: u32) -> Option<RgbaImage> {
@@ -449,6 +541,9 @@ impl App {
             gesture_rotation: 0.0,
             wayland_gestures: None,
             pending_load: None,
+            pending_work: None,
+            copying: None,
+            work_seq: 0,
             load_seq: Arc::new(AtomicU64::new(0)),
             load_lock: Arc::new(Mutex::new(())),
             spinner_phase: 0.0,
@@ -578,14 +673,15 @@ impl App {
         }
     }
 
-    fn ensure_image(&mut self) -> Result<(), String> {
-        if self.image.is_some() {
-            return Ok(());
-        }
-        let path = self.path.clone().ok_or("no path")?;
-        let loaded = loader::load(&path).map_err(|e| e.to_string())?;
-        self.image = Some(loaded.image);
-        Ok(())
+    fn begin_pending(&mut self, kind: WorkKind) -> u64 {
+        self.work_seq += 1;
+        let id = self.work_seq;
+        self.pending_work = Some(PendingWork {
+            id,
+            kind,
+            started_at: Instant::now(),
+        });
+        id
     }
 
     fn rescan(&mut self) {
@@ -695,6 +791,9 @@ impl App {
     }
 
     fn start_load(&mut self, path: PathBuf, mode: LoadMode) {
+        if self.pending_work.is_some() {
+            return;
+        }
         let gen_id = self.load_seq.fetch_add(1, Ordering::Relaxed) + 1;
         self.pending_load = None;
         if let Some(loaded) = self.prefetcher.take(&path) {
@@ -787,10 +886,15 @@ impl App {
         self.redraw();
     }
 
+    fn spinner_started(&self) -> Option<Instant> {
+        let load = self.pending_load.as_ref().map(|p| p.started_at);
+        let work = self.pending_work.as_ref().map(|w| w.started_at);
+        [load, work, self.copying].into_iter().flatten().min()
+    }
+
     fn spinner_visible(&self, now: Instant) -> bool {
-        self.pending_load
-            .as_ref()
-            .is_some_and(|p| now.duration_since(p.started_at) >= SPINNER_DELAY)
+        self.spinner_started()
+            .is_some_and(|started| now.duration_since(started) >= SPINNER_DELAY)
     }
 
     fn handle_load_result(&mut self, gen_id: u64, result: Result<Box<PreparedLoad>, String>) {
@@ -900,7 +1004,7 @@ impl App {
     }
 
     fn open_dir(&mut self, dir: PathBuf) {
-        if self.dialog.is_some() || self.crop_active() {
+        if self.dialog.is_some() || self.crop_active() || self.pending_work.is_some() {
             return;
         }
         let Some(first) = first_image(&dir) else {
@@ -916,7 +1020,7 @@ impl App {
     }
 
     fn open_external(&mut self, path: PathBuf) {
-        if self.dialog.is_some() || self.crop_active() {
+        if self.dialog.is_some() || self.crop_active() || self.pending_work.is_some() {
             return;
         }
         if self.modified {
@@ -1178,71 +1282,80 @@ impl App {
             return;
         };
         let modified = self.modified;
-        let img = if !modified {
-            None
-        } else if let Some(a) = &self.anim {
-            Some(a.current().clone())
+        let snapshot = if modified && self.anim.is_none() {
+            self.image.clone()
         } else {
-            let base = if let Some(i) = &self.image {
-                i.clone()
-            } else {
-                match loader::load(&path) {
-                    Ok(l) => l.image,
-                    Err(e) => {
-                        self.show_toast(format!("{}: {e}", tr("toast.open_failed")));
-                        return;
-                    }
-                }
-            };
-            Some(materialize_transform(base, self.rotation, self.flipped))
+            None
         };
+        let anim_frame = if modified {
+            self.anim.as_ref().map(|a| a.current().clone())
+        } else {
+            None
+        };
+        let rotation = self.rotation;
+        let flipped = self.flipped;
         let format = self.src.and_then(|s| s.format);
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
-            let res = wallpaper::set(&path, img.as_ref(), format, modified);
+            let res = (|| -> Result<bool, String> {
+                let img = if !modified {
+                    None
+                } else if let Some(frame) = anim_frame {
+                    Some(frame)
+                } else {
+                    let base = match snapshot {
+                        Some(img) => img,
+                        None => loader::load(&path).map_err(|e| e.to_string())?.image,
+                    };
+                    Some(materialize_transform(base, rotation, flipped))
+                };
+                wallpaper::set(&path, img.as_ref(), format, modified)
+            })();
             let _ = proxy.send_event(UserEvent::Wallpaper(res));
         });
     }
 
     fn copy_image(&mut self) {
-        if self.anim.is_none()
-            && self.image.is_none()
-            && let Err(e) = self.ensure_image()
-        {
-            self.show_toast(format!("{}: {e}", tr("toast.copy_failed")));
+        if self.copying.is_some() || self.pending_work.is_some() {
             return;
         }
-        let xformed = (self.anim.is_none() && (self.rotation != 0 || self.flipped)).then(|| {
-            materialize_transform(self.image.as_ref().unwrap().clone(), self.rotation, self.flipped)
-        });
-        let msg = {
-            let Some(img) = self
-                .anim
-                .as_ref()
-                .map(|a| a.current())
-                .or(xformed.as_ref())
-                .or(self.image.as_ref())
-            else {
-                return;
-            };
-            let data = arboard::ImageData {
-                width: img.width() as usize,
-                height: img.height() as usize,
-                bytes: Cow::Borrowed(img.as_raw()),
-            };
-            if self.clipboard.is_none() {
-                self.clipboard = arboard::Clipboard::new().ok();
-            }
-            match self.clipboard.as_mut() {
-                Some(cb) => match cb.set_image(data) {
-                    Ok(()) => tr("toast.copied").to_string(),
-                    Err(e) => format!("{}: {e}", tr("toast.copy_failed")),
-                },
-                None => tr("toast.copy_failed").to_string(),
-            }
+        let snapshot = self
+            .anim
+            .as_ref()
+            .map(|a| a.current().clone())
+            .or_else(|| self.image.clone());
+        let path = self.path.clone();
+        if snapshot.is_none() && path.is_none() {
+            self.show_toast(tr("toast.copy_failed").to_string());
+            return;
+        }
+        let (rotation, flipped) = if self.anim.is_none() {
+            (self.rotation, self.flipped)
+        } else {
+            (0, false)
         };
-        self.maybe_release_image();
-        self.show_toast(msg);
+        let clipboard = self.clipboard.take();
+        self.copying = Some(Instant::now());
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let mut clipboard = clipboard;
+            let result = (|| -> Result<String, String> {
+                let base = match snapshot {
+                    Some(img) => img,
+                    None => loader::load(path.as_ref().ok_or("no path")?)
+                        .map_err(|e| e.to_string())?
+                        .image,
+                };
+                let img = if rotation != 0 || flipped {
+                    materialize_transform(base, rotation, flipped)
+                } else {
+                    base
+                };
+                Ok(put_clipboard(&mut clipboard, &img))
+            })();
+            let _ = proxy.send_event(UserEvent::Copied(CopyDone { clipboard, result }));
+        });
+        self.redraw();
     }
 
     fn request_delete(&mut self) {
@@ -1543,76 +1656,93 @@ impl App {
         self.redraw();
     }
 
-    fn perform_crop(&mut self) -> bool {
-        let Some(c) = self.crop.take() else {
-            return false;
-        };
-        if self.ensure_image().is_err() {
-            return false;
+    fn apply_crop(&mut self) {
+        if self.pending_work.is_some() || self.pending_load.is_some() {
+            return;
         }
-        let Some(raw_img) = self.image.take() else {
-            return false;
+        let Some(c) = self.crop.take() else {
+            return;
         };
-        let rotated_or_flipped = self.rotation != 0 || self.flipped;
-        let orig_rot = self.rotation;
-        let orig_flip = self.flipped;
-        let mat = if rotated_or_flipped {
-            materialize_transform(raw_img, orig_rot, orig_flip)
-        } else {
-            raw_img
+        self.close_menu();
+        let Some(path) = self.path.clone() else {
+            self.redraw();
+            return;
         };
-        self.crop_backup = Some(CropBackup {
-            image: mat.clone(),
+        let max_tex = self.gpu.as_ref().map_or(16_384, Gpu::max_texture_size);
+        let job = CropJob {
+            path,
+            rect: c.rect,
+            rotation: self.rotation,
+            flipped: self.flipped,
+            image: self.image.take(),
             src: self.src,
             info: self.info.clone(),
             modified: self.modified,
-            rotation: 0,
-            flipped: false,
             cropped: self.cropped,
+            max_tex,
+        };
+        let id = self.begin_pending(WorkKind::Crop);
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let res = run_crop_job(job).map(Box::new);
+            let _ = proxy.send_event(UserEvent::WorkDone(
+                id,
+                Box::new(WorkResult::Crop(res)),
+            ));
         });
-        self.image = Some(mat);
-        let img = self.image.as_ref().unwrap();
-        let (iw, ih) = img.dimensions();
-        let x = (c.rect[0].round().max(0.0) as u32).min(iw.saturating_sub(1));
-        let y = (c.rect[1].round().max(0.0) as u32).min(ih.saturating_sub(1));
-        let w = ((c.rect[2] - c.rect[0]).round().max(1.0) as u32).min(iw - x);
-        let h = ((c.rect[3] - c.rect[1]).round().max(1.0) as u32).min(ih - y);
-        if (x, y, w, h) == (0, 0, iw, ih) {
-            if rotated_or_flipped {
-                if let Some(gpu) = &mut self.gpu {
-                    gpu.set_image(img);
-                }
-                self.rotation = 0;
-                self.flipped = false;
-            }
-            self.redraw();
-            return false;
-        }
-        let cropped = imageops::crop_imm(img, x, y, w, h).to_image();
-        if let Some(gpu) = &mut self.gpu {
-            gpu.set_image(&cropped);
-        }
-        if let Some(src) = &mut self.src {
-            src.dims = cropped.dimensions();
-        }
-        self.image = Some(cropped);
-        self.refresh_info();
-        self.sidebar_dirty = true;
-        self.view.reset();
-        self.modified = true;
-        self.cropped = true;
-        self.rotation = 0;
-        self.flipped = false;
         self.redraw();
-        true
     }
 
-    fn apply_crop(&mut self) {
-        if !self.perform_crop() {
-            return;
+    fn finish_crop_job(&mut self, res: Result<Box<CropOutcome>, String>) {
+        match res {
+            Ok(outcome) => match *outcome {
+                CropOutcome::Full {
+                    image,
+                    texture,
+                    backup,
+                    rotated_or_flipped,
+                } => {
+                    self.crop_backup = Some(backup);
+                    if rotated_or_flipped {
+                        if let Some(gpu) = &mut self.gpu {
+                            gpu.set_image_prepared(&image, texture.as_ref());
+                        }
+                        self.rotation = 0;
+                        self.flipped = false;
+                    }
+                    self.image = Some(image);
+                }
+                CropOutcome::Cropped {
+                    image,
+                    texture,
+                    backup,
+                } => {
+                    self.crop_backup = Some(backup);
+                    if let Some(gpu) = &mut self.gpu {
+                        gpu.set_image_prepared(&image, texture.as_ref());
+                    }
+                    if let Some(src) = &mut self.src {
+                        src.dims = image.dimensions();
+                    }
+                    self.image = Some(image);
+                    self.refresh_info();
+                    self.sidebar_dirty = true;
+                    self.view.reset();
+                    self.modified = true;
+                    self.cropped = true;
+                    self.rotation = 0;
+                    self.flipped = false;
+                    self.open_crop_dialog();
+                }
+            },
+            Err(e) => {
+                self.show_toast(format!("{}: {e}", tr("toast.open_failed")));
+            }
         }
+    }
+
+    fn open_crop_dialog(&mut self) {
         let Some(lay) = self.layout() else { return };
-        self.close_menu();
         self.dialog = Some(Dialog::crop(&self.font, lay.scale));
         self.dialog_dirty = true;
         self.update_modal_hover();
@@ -1704,32 +1834,39 @@ impl App {
                 self.crop_backup = None;
                 self.finish_dialog(el);
             }
-            DialogAction::Save => match self.save_copy() {
-                Ok(_) => {
-                    self.crop_backup = None;
-                    self.finish_dialog(el);
+            DialogAction::Save => {
+                if self.pending_work.is_some() || self.pending_load.is_some() {
+                    return;
                 }
-                Err(e) => {
-                    self.close_dialog();
-                    self.show_toast(format!("{}: {e}", tr("toast.save_failed")));
+                match self.start_save_copy(SaveCopyGoal::FinishAfter) {
+                    Ok(()) => {
+                        self.dialog = None;
+                        self.redraw();
+                    }
+                    Err(e) => {
+                        self.close_dialog();
+                        self.show_toast(format!("{}: {e}", tr("toast.save_failed")));
+                    }
                 }
-            },
+            }
             DialogAction::CropReplace => {
+                if self.pending_work.is_some() || self.pending_load.is_some() {
+                    return;
+                }
                 self.crop_backup = None;
                 self.close_dialog();
-                if let Err(e) = self.overwrite_current() {
+                if let Err(e) = self.start_overwrite() {
                     self.show_toast(format!("{}: {e}", tr("toast.save_failed")));
                 }
             }
             DialogAction::CropCopy => {
+                if self.pending_work.is_some() || self.pending_load.is_some() {
+                    return;
+                }
                 self.crop_backup = None;
                 self.close_dialog();
-                match self.save_copy() {
-                    Ok(_) => {
-                        self.modified = false;
-                        self.rescan();
-                    }
-                    Err(e) => self.show_toast(format!("{}: {e}", tr("toast.save_failed"))),
+                if let Err(e) = self.start_save_copy(SaveCopyGoal::CropCopy) {
+                    self.show_toast(format!("{}: {e}", tr("toast.save_failed")));
                 }
             }
         }
@@ -1789,58 +1926,7 @@ impl App {
         }
     }
 
-    fn save_to_path(&mut self, target: &std::path::Path) -> Result<(), String> {
-        use std::io::Write;
-        self.ensure_image()?;
-        let img = self.image.take().ok_or("no image")?;
-        let img = if self.anim.is_none() && (self.rotation != 0 || self.flipped) {
-            materialize_transform(img, self.rotation, self.flipped)
-        } else {
-            img
-        };
-        let orig_ext = target
-            .extension()
-            .map(|e| e.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let fmt = match self.src.and_then(|s| s.format) {
-            Some(f) if !orig_ext.is_empty() => f,
-            _ => ImageFormat::Png,
-        };
-        let file = std::fs::File::create(target).map_err(|e| e.to_string())?;
-        let mut w = std::io::BufWriter::new(file);
-        let res = write_image(&img, &mut w, fmt);
-        self.image = Some(img);
-        if self.anim.is_none() && (self.rotation != 0 || self.flipped) {
-            if let Some(gpu) = &mut self.gpu {
-                gpu.set_image(self.image.as_ref().unwrap());
-            }
-            self.rotation = 0;
-            self.flipped = false;
-        }
-        res?;
-        w.flush().map_err(|e| e.to_string())?;
-        Ok(())
-    }
-
-    fn overwrite_current(&mut self) -> Result<(), String> {
-        let path = self.path.clone().ok_or("no path")?;
-        self.save_to_path(&path)?;
-        self.prefetcher.invalidate(&path);
-        self.modified = false;
-        self.rotation = 0;
-        self.flipped = false;
-        self.cropped = false;
-        self.maybe_release_image();
-        self.refresh_info();
-        self.sidebar_dirty = true;
-        self.header_dirty = true;
-        self.redraw();
-        Ok(())
-    }
-
-    fn save_copy(&mut self) -> Result<PathBuf, String> {
-        use std::io::Write;
-
+    fn start_save_copy(&mut self, goal: SaveCopyGoal) -> Result<(), String> {
         let path = self.path.clone().ok_or("no path")?;
         let orig_ext = path
             .extension()
@@ -1877,50 +1963,157 @@ impl App {
             n += 1;
         }
 
-        if !self.modified
+        let direct = !self.modified
             && !self.cropped
             && self.rotation == 0
             && !self.flipped
-            && same_fmt
-        {
-            std::fs::copy(&path, &out).map_err(|e| e.to_string())?;
-            return Ok(out);
-        }
-        self.ensure_image()?;
-        let raw_img = self.image.as_ref().ok_or("no image")?;
-        let xformed = (self.anim.is_none() && (self.rotation != 0 || self.flipped)).then(|| {
-            materialize_transform(raw_img.clone(), self.rotation, self.flipped)
+            && same_fmt;
+        let (rotation, flipped) = if self.anim.is_none() {
+            (self.rotation, self.flipped)
+        } else {
+            (0, false)
+        };
+        let image = if direct { None } else { self.image.take() };
+        let job = SaveCopyJob {
+            src_path: path,
+            out_path: out,
+            fmt,
+            direct,
+            rotation,
+            flipped,
+            image,
+        };
+        let id = self.begin_pending(WorkKind::SaveCopy(goal));
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let done = run_save_copy_job(job);
+            let _ = proxy.send_event(UserEvent::WorkDone(
+                id,
+                Box::new(WorkResult::SaveCopy(done)),
+            ));
         });
-        let img = xformed.as_ref().unwrap_or(raw_img);
-        let file = std::fs::File::create(&out).map_err(|e| e.to_string())?;
-        let mut w = std::io::BufWriter::new(file);
-        write_image(img, &mut w, fmt)?;
-        w.flush().map_err(|e| e.to_string())?;
-        self.maybe_release_image();
-        Ok(out)
+        Ok(())
+    }
+
+    fn finish_save_copy_job(
+        &mut self,
+        goal: SaveCopyGoal,
+        done: SaveCopyDone,
+        el: &ActiveEventLoop,
+    ) {
+        if let Some(img) = done.image {
+            self.image = Some(img);
+        }
+        match done.result {
+            Ok(_) => {
+                self.maybe_release_image();
+                match goal {
+                    SaveCopyGoal::FinishAfter => {
+                        self.crop_backup = None;
+                        self.finish_dialog(el);
+                    }
+                    SaveCopyGoal::CropCopy => {
+                        self.modified = false;
+                        self.rescan();
+                    }
+                }
+            }
+            Err(e) => {
+                if matches!(goal, SaveCopyGoal::FinishAfter) {
+                    self.after = After::Exit;
+                }
+                self.show_toast(format!("{}: {e}", tr("toast.save_failed")));
+            }
+        }
+    }
+
+    fn start_overwrite(&mut self) -> Result<(), String> {
+        let path = self.path.clone().ok_or("no path")?;
+        let orig_ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let fmt = match self.src.and_then(|s| s.format) {
+            Some(f) if !orig_ext.is_empty() => f,
+            _ => ImageFormat::Png,
+        };
+        let max_tex = self.gpu.as_ref().map_or(16_384, Gpu::max_texture_size);
+        let (rotation, flipped) = if self.anim.is_none() {
+            (self.rotation, self.flipped)
+        } else {
+            (0, false)
+        };
+        let job = OverwriteJob {
+            path,
+            fmt,
+            rotation,
+            flipped,
+            image: self.image.take(),
+            max_tex,
+        };
+        let id = self.begin_pending(WorkKind::Overwrite);
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let done = run_overwrite_job(job);
+            let _ = proxy.send_event(UserEvent::WorkDone(
+                id,
+                Box::new(WorkResult::Overwrite(done)),
+            ));
+        });
+        Ok(())
+    }
+
+    fn finish_overwrite_job(&mut self, done: OverwriteDone) {
+        if let Some(img) = done.image {
+            if done.transformed
+                && let Some(gpu) = &mut self.gpu
+            {
+                gpu.set_image_prepared(&img, done.texture.as_ref());
+            }
+            self.image = Some(img);
+        }
+        match done.result {
+            Ok(()) => {
+                if let Some(path) = &self.path {
+                    self.prefetcher.invalidate(path);
+                }
+                self.modified = false;
+                self.rotation = 0;
+                self.flipped = false;
+                self.cropped = false;
+                self.maybe_release_image();
+                self.refresh_info();
+                self.sidebar_dirty = true;
+                self.header_dirty = true;
+            }
+            Err(e) => {
+                if done.transformed {
+                    self.rotation = 0;
+                    self.flipped = false;
+                }
+                self.show_toast(format!("{}: {e}", tr("toast.save_failed")));
+            }
+        }
     }
 
     fn print(&mut self) {
-        if self.printing {
+        if self.printing || self.pending_work.is_some() {
             return;
         }
-        let img = if let Some(a) = &self.anim {
-            a.current().clone()
+        let anim_frame = self.anim.as_ref().map(|a| a.current().clone());
+        let snapshot = if self.anim.is_none() {
+            self.image.clone()
         } else {
-            let base = if let Some(i) = &self.image {
-                i.clone()
-            } else if let Some(path) = &self.path {
-                match loader::load(path) {
-                    Ok(l) => l.image,
-                    Err(e) => {
-                        self.show_toast(format!("{}: {e}", tr("toast.open_failed")));
-                        return;
-                    }
-                }
-            } else {
-                return;
-            };
-            materialize_transform(base, self.rotation, self.flipped)
+            None
+        };
+        let path = self.path.clone();
+        if anim_frame.is_none() && snapshot.is_none() && path.is_none() {
+            return;
+        }
+        let (rotation, flipped) = if self.anim.is_none() {
+            (self.rotation, self.flipped)
+        } else {
+            (0, false)
         };
         self.close_menu();
         self.printing = true;
@@ -1933,12 +2126,31 @@ impl App {
             .unwrap_or("Mithril")
             .to_string();
         std::thread::spawn(move || {
-            let res = print::print_image(&img, &title);
+            let res = (|| -> Result<bool, String> {
+                let base = if let Some(frame) = anim_frame {
+                    frame
+                } else if let Some(img) = snapshot {
+                    img
+                } else if let Some(p) = path {
+                    loader::load(&p).map_err(|e| e.to_string())?.image
+                } else {
+                    return Err("no image".into());
+                };
+                let img = if rotation != 0 || flipped {
+                    materialize_transform(base, rotation, flipped)
+                } else {
+                    base
+                };
+                print::print_image(&img, &title)
+            })();
             let _ = proxy.send_event(UserEvent::Printed(res));
         });
     }
 
     fn handle_wayland_gesture(&mut self, ev: GestureEvent) {
+        if self.pending_work.is_some() {
+            return;
+        }
         match ev {
             GestureEvent::PinchBegin => {
                 self.pinch_tracker.begin();
@@ -2640,8 +2852,36 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn user_event(&mut self, _el: &ActiveEventLoop, event: UserEvent) {
+    fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
         match event {
+            UserEvent::Copied(done) => {
+                self.copying = None;
+                self.clipboard = done.clipboard;
+                match done.result {
+                    Ok(msg) => self.show_toast(msg),
+                    Err(e) => {
+                        self.show_toast(format!("{}: {e}", tr("toast.copy_failed")));
+                    }
+                }
+                self.redraw();
+            }
+            UserEvent::WorkDone(id, result) => {
+                if self.pending_work.as_ref().is_none_or(|w| w.id != id) {
+                    return;
+                }
+                let pending = self.pending_work.take().unwrap();
+                match (pending.kind, *result) {
+                    (WorkKind::Crop, WorkResult::Crop(res)) => self.finish_crop_job(res),
+                    (WorkKind::SaveCopy(goal), WorkResult::SaveCopy(done)) => {
+                        self.finish_save_copy_job(goal, done, el)
+                    }
+                    (WorkKind::Overwrite, WorkResult::Overwrite(done)) => {
+                        self.finish_overwrite_job(done)
+                    }
+                    _ => {}
+                }
+                self.redraw();
+            }
             UserEvent::Picked(path) => {
                 self.picking = false;
                 if let Some(path) = path {
@@ -2708,8 +2948,8 @@ impl ApplicationHandler<UserEvent> for App {
                 self.redraw();
             }
         }
-        if let Some(pending) = &self.pending_load {
-            let show_at = pending.started_at + SPINNER_DELAY;
+        if let Some(started) = self.spinner_started() {
+            let show_at = started + SPINNER_DELAY;
             let spin_next = if now >= show_at {
                 self.redraw();
                 now + Duration::from_millis(16)
@@ -2725,6 +2965,15 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if self.pending_work.is_some() {
+            match &event {
+                WindowEvent::RedrawRequested
+                | WindowEvent::Resized(_)
+                | WindowEvent::ScaleFactorChanged { .. }
+                | WindowEvent::ModifiersChanged(_) => {}
+                _ => return,
+            }
+        }
         match event {
             WindowEvent::CloseRequested => self.request_exit(el),
             WindowEvent::ModifiersChanged(m) => {
@@ -3372,6 +3621,158 @@ fn write_image(
     }
 }
 
+fn put_clipboard(clipboard: &mut Option<arboard::Clipboard>, img: &RgbaImage) -> String {
+    let data = arboard::ImageData {
+        width: img.width() as usize,
+        height: img.height() as usize,
+        bytes: Cow::Borrowed(img.as_raw()),
+    };
+    if clipboard.is_none() {
+        *clipboard = arboard::Clipboard::new().ok();
+    }
+    match clipboard.as_mut() {
+        Some(cb) => match cb.set_image(data) {
+            Ok(()) => tr("toast.copied").to_string(),
+            Err(e) => format!("{}: {e}", tr("toast.copy_failed")),
+        },
+        None => tr("toast.copy_failed").to_string(),
+    }
+}
+
+fn run_crop_job(job: CropJob) -> Result<CropOutcome, String> {
+    let raw = match job.image {
+        Some(img) => img,
+        None => loader::load(&job.path).map_err(|e| e.to_string())?.image,
+    };
+    let rotated_or_flipped = job.rotation != 0 || job.flipped;
+    let mat = if rotated_or_flipped {
+        materialize_transform(raw, job.rotation, job.flipped)
+    } else {
+        raw
+    };
+    let (iw, ih) = mat.dimensions();
+    let x = (job.rect[0].round().max(0.0) as u32).min(iw.saturating_sub(1));
+    let y = (job.rect[1].round().max(0.0) as u32).min(ih.saturating_sub(1));
+    let w = ((job.rect[2] - job.rect[0]).round().max(1.0) as u32).min(iw - x);
+    let h = ((job.rect[3] - job.rect[1]).round().max(1.0) as u32).min(ih - y);
+    let backup = CropBackup {
+        image: mat.clone(),
+        src: job.src,
+        info: job.info,
+        modified: job.modified,
+        rotation: 0,
+        flipped: false,
+        cropped: job.cropped,
+    };
+    if (x, y, w, h) == (0, 0, iw, ih) {
+        let texture = if rotated_or_flipped {
+            prepare_texture(&mat, job.max_tex)
+        } else {
+            None
+        };
+        Ok(CropOutcome::Full {
+            image: mat,
+            texture,
+            backup,
+            rotated_or_flipped,
+        })
+    } else {
+        let cropped = imageops::crop_imm(&mat, x, y, w, h).to_image();
+        let texture = prepare_texture(&cropped, job.max_tex);
+        Ok(CropOutcome::Cropped {
+            image: cropped,
+            texture,
+            backup,
+        })
+    }
+}
+
+fn run_save_copy_job(job: SaveCopyJob) -> SaveCopyDone {
+    use std::io::Write;
+
+    if job.direct {
+        let result = std::fs::copy(&job.src_path, &job.out_path)
+            .map(|_| job.out_path.clone())
+            .map_err(|e| e.to_string());
+        return SaveCopyDone { result, image: None };
+    }
+    let had_image = job.image.is_some();
+    let raw = match job.image {
+        Some(img) => img,
+        None => match loader::load(&job.src_path) {
+            Ok(l) => l.image,
+            Err(e) => {
+                return SaveCopyDone {
+                    result: Err(e.to_string()),
+                    image: None,
+                };
+            }
+        },
+    };
+    let xformed;
+    let img: &RgbaImage = if job.rotation != 0 || job.flipped {
+        xformed = materialize_transform(raw.clone(), job.rotation, job.flipped);
+        &xformed
+    } else {
+        &raw
+    };
+    let result = (|| -> Result<PathBuf, String> {
+        let file = std::fs::File::create(&job.out_path).map_err(|e| e.to_string())?;
+        let mut w = std::io::BufWriter::new(file);
+        write_image(img, &mut w, job.fmt)?;
+        w.flush().map_err(|e| e.to_string())?;
+        Ok(job.out_path.clone())
+    })();
+    SaveCopyDone {
+        result,
+        image: had_image.then_some(raw),
+    }
+}
+
+fn run_overwrite_job(job: OverwriteJob) -> OverwriteDone {
+    use std::io::Write;
+
+    let had_image = job.image.is_some();
+    let raw = match job.image {
+        Some(img) => img,
+        None => match loader::load(&job.path) {
+            Ok(l) => l.image,
+            Err(e) => {
+                return OverwriteDone {
+                    result: Err(e.to_string()),
+                    image: None,
+                    transformed: false,
+                    texture: None,
+                };
+            }
+        },
+    };
+    let transformed = job.rotation != 0 || job.flipped;
+    let img = if transformed {
+        materialize_transform(raw, job.rotation, job.flipped)
+    } else {
+        raw
+    };
+    let texture = if transformed {
+        prepare_texture(&img, job.max_tex)
+    } else {
+        None
+    };
+    let result = (|| -> Result<(), String> {
+        let file = std::fs::File::create(&job.path).map_err(|e| e.to_string())?;
+        let mut w = std::io::BufWriter::new(file);
+        write_image(&img, &mut w, job.fmt)?;
+        w.flush().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    OverwriteDone {
+        result,
+        image: (transformed || had_image).then_some(img),
+        transformed,
+        texture,
+    }
+}
+
 fn main() {
     let config = config::load();
     theme::init(config.theme);
@@ -3464,5 +3865,164 @@ mod tests {
         // V == M * R^2
         let v = imageops::flip_vertical(&src);
         assert_eq!(materialize_transform(src, 2, true), v);
+    }
+
+    #[test]
+    fn test_crop_job_partial_and_rotated_full() {
+        let img = RgbaImage::from_fn(4, 2, |x, y| {
+            image::Rgba([(x * 50) as u8, (y * 80) as u8, 7, 255])
+        });
+        let partial = run_crop_job(CropJob {
+            path: PathBuf::from("unused.png"),
+            rect: [1.0, 0.0, 3.0, 2.0],
+            rotation: 0,
+            flipped: false,
+            image: Some(img.clone()),
+            src: None,
+            info: None,
+            modified: false,
+            cropped: false,
+            max_tex: 16_384,
+        })
+        .unwrap();
+        match partial {
+            CropOutcome::Cropped {
+                image,
+                texture,
+                backup,
+            } => {
+                assert_eq!(image.dimensions(), (2, 2));
+                assert_eq!(image.get_pixel(0, 0), img.get_pixel(1, 0));
+                assert_eq!(backup.image.dimensions(), (4, 2));
+                assert!(texture.is_none());
+            }
+            CropOutcome::Full { .. } => panic!("expected partial crop"),
+        }
+
+        let full = run_crop_job(CropJob {
+            path: PathBuf::from("unused.png"),
+            rect: [0.0, 0.0, 2.0, 4.0],
+            rotation: 1,
+            flipped: false,
+            image: Some(img),
+            src: None,
+            info: None,
+            modified: true,
+            cropped: false,
+            max_tex: 16_384,
+        })
+        .unwrap();
+        match full {
+            CropOutcome::Full {
+                image,
+                texture,
+                backup,
+                rotated_or_flipped,
+            } => {
+                assert!(rotated_or_flipped);
+                assert_eq!(image.dimensions(), (2, 4));
+                assert_eq!(backup.image.dimensions(), (2, 4));
+                assert!(texture.is_none());
+            }
+            CropOutcome::Cropped { .. } => panic!("expected full crop"),
+        }
+    }
+
+    #[test]
+    fn test_save_copy_job_writes_transformed_copy_and_restores_image() {
+        let dir =
+            std::env::temp_dir().join(format!("mithril_save_copy_job_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("src.png");
+        let img = RgbaImage::from_fn(4, 2, |x, y| {
+            image::Rgba([(x * 40) as u8, (y * 100) as u8, 8, 255])
+        });
+        let file = std::fs::File::create(&src).unwrap();
+        let mut w = std::io::BufWriter::new(file);
+        write_image(&img, &mut w, ImageFormat::Png).unwrap();
+        drop(w);
+
+        let out = dir.join("out.png");
+        let done = run_save_copy_job(SaveCopyJob {
+            src_path: src.clone(),
+            out_path: out.clone(),
+            fmt: ImageFormat::Png,
+            direct: false,
+            rotation: 1,
+            flipped: false,
+            image: Some(img.clone()),
+        });
+        assert!(done.result.is_ok());
+        assert_eq!(done.image.as_ref().unwrap(), &img);
+        assert_eq!(loader::load(&out).unwrap().image.dimensions(), (2, 4));
+
+        let direct_out = dir.join("direct.png");
+        let done = run_save_copy_job(SaveCopyJob {
+            src_path: src,
+            out_path: direct_out.clone(),
+            fmt: ImageFormat::Png,
+            direct: true,
+            rotation: 0,
+            flipped: false,
+            image: None,
+        });
+        assert_eq!(done.result.unwrap(), direct_out.clone());
+        assert_eq!(loader::load(&direct_out).unwrap().image, img);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_overwrite_job_installs_transformed_and_restores_untransformed() {
+        let dir =
+            std::env::temp_dir().join(format!("mithril_overwrite_job_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("target.png");
+        let img = RgbaImage::from_fn(3, 2, |x, y| {
+            image::Rgba([(x * 30) as u8, (y * 90) as u8, 9, 255])
+        });
+        let file = std::fs::File::create(&path).unwrap();
+        let mut w = std::io::BufWriter::new(file);
+        write_image(&img, &mut w, ImageFormat::Png).unwrap();
+        drop(w);
+
+        let done = run_overwrite_job(OverwriteJob {
+            path: path.clone(),
+            fmt: ImageFormat::Png,
+            rotation: 1,
+            flipped: false,
+            image: Some(img.clone()),
+            max_tex: 16_384,
+        });
+        assert!(done.result.is_ok());
+        assert!(done.transformed);
+        assert_eq!(done.image.as_ref().unwrap().dimensions(), (2, 3));
+        assert_eq!(loader::load(&path).unwrap().image.dimensions(), (2, 3));
+
+        let done = run_overwrite_job(OverwriteJob {
+            path: path.clone(),
+            fmt: ImageFormat::Png,
+            rotation: 0,
+            flipped: false,
+            image: Some(img.clone()),
+            max_tex: 16_384,
+        });
+        assert!(done.result.is_ok());
+        assert!(!done.transformed);
+        assert_eq!(done.image.unwrap(), img);
+        assert_eq!(loader::load(&path).unwrap().image.dimensions(), (3, 2));
+
+        let done = run_overwrite_job(OverwriteJob {
+            path,
+            fmt: ImageFormat::Png,
+            rotation: 0,
+            flipped: false,
+            image: None,
+            max_tex: 16_384,
+        });
+        assert!(done.result.is_ok());
+        assert!(done.image.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
