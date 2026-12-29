@@ -104,6 +104,24 @@ fn read_svg_bytes(path: &Path, limit: u64) -> Result<Vec<u8>, Box<dyn Error>> {
     Ok(data)
 }
 
+fn parse_mem_available_bytes(meminfo: &str) -> Option<u64> {
+    meminfo.lines().find_map(|line| {
+        let rest = line.strip_prefix("MemAvailable:")?;
+        let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+        kb.checked_mul(1024)
+    })
+}
+
+fn check_rgb8_ram_budget(rgba_len: usize) -> Result<(), Box<dyn Error>> {
+    if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo")
+        && let Some(avail) = parse_mem_available_bytes(&meminfo)
+        && (rgba_len as u64) > avail / 2
+    {
+        return Err("image requires too much available memory".into());
+    }
+    Ok(())
+}
+
 fn anim_frame_within_limit(dims: (u32, u32)) -> bool {
     (dims.0 as u64)
         .checked_mul(dims.1 as u64)
@@ -308,6 +326,7 @@ fn decode_static(
             && decoder.total_bytes() == rgb_len as u64
         {
             // Read RGB8 directly into the final RGBA8 buffer and expand backwards in-place to avoid holding both.
+            check_rgb8_ram_budget(rgba_len)?;
             let mut buf = Vec::new();
             buf.try_reserve_exact(rgba_len)?;
             buf.resize(rgba_len, 0);
@@ -452,6 +471,10 @@ mod tests {
         assert!(read_svg_bytes(&path, 1024).is_err());
         assert_eq!(read_svg_bytes(&path, 4096).unwrap().len(), 2048);
         let _ = std::fs::remove_file(&path);
+
+        let sample = "MemTotal:       32000000 kB\nMemAvailable:   16000000 kB\n";
+        assert_eq!(parse_mem_available_bytes(sample), Some(16_000_000 * 1024));
+        assert_eq!(parse_mem_available_bytes("MemTotal: 100 kB\n"), None);
     }
 
     #[test]
