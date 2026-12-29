@@ -62,7 +62,7 @@ use layout::{EDGE, Hit, LOGO_S, Layout, START_H, START_W};
 use menu::{Action, Menu};
 use modal::{BarAction, CropBar, CropField, Dialog, DialogAction};
 use nav::first_image;
-use prefetch::Prefetcher;
+use prefetch::{Cached, Prefetcher, Preview};
 use theme::ThemeMode;
 use ui::{draw_header, draw_sidebar, draw_start};
 use view::{View, fill_scale, fit_scale};
@@ -150,7 +150,7 @@ enum UserEvent {
     WorkDone(u64, Box<WorkResult>),
     Picked(Option<PathBuf>),
     PickedFolder(Option<PathBuf>),
-    Prefetched(u64, PathBuf, Box<loader::Loaded>),
+    Prefetched(u64, PathBuf, Box<Cached>),
     Opened(u64, Result<Box<PreparedLoad>, String>),
     Wallpaper(Result<bool, String>),
     WaylandGesture(GestureEvent),
@@ -323,6 +323,7 @@ struct App {
     gesture_rotation: f32,
     wayland_gestures: Option<WaylandGestures>,
     pending_load: Option<PendingLoad>,
+    preview_active: bool,
     pending_work: Option<PendingWork>,
     copying: Option<Instant>,
     work_seq: u64,
@@ -549,6 +550,7 @@ impl App {
             gesture_rotation: 0.0,
             wayland_gestures: None,
             pending_load: None,
+            preview_active: false,
             pending_work: None,
             copying: None,
             work_seq: 0,
@@ -736,6 +738,7 @@ impl App {
         mode: LoadMode,
         siblings: Option<(Vec<PathBuf>, usize)>,
     ) {
+        let from_preview = self.preview_active && self.path.as_deref() == Some(path.as_path());
         let dims = loaded.image.dimensions();
         if let Some(gpu) = &mut self.gpu {
             if loaded.anim.is_some() {
@@ -760,6 +763,7 @@ impl App {
         self.image = Some(loaded.image);
         self.anim = loaded.anim;
         self.path = Some(path);
+        self.preview_active = false;
         self.modified = false;
         self.rotation = 0;
         self.flipped = false;
@@ -770,11 +774,63 @@ impl App {
         self.drag_hide = Fade::new(0.0);
         self.dragging = false;
         self.click_tracker.clear();
+        if !from_preview {
+            self.view = View::new(self.config.fit_to_window);
+            self.angle = Fade::new(0.0);
+            self.appear = Fade { v: 0.0, to: 1.0 };
+            self.apply_load_mode(mode, siblings);
+        }
+        self.header_dirty = true;
+        self.sidebar_dirty = true;
+        self.redraw();
+    }
+
+    fn install_preview(&mut self, path: PathBuf, preview: Preview, mode: LoadMode) {
+        let Preview {
+            image,
+            dims,
+            format,
+            has_alpha,
+        } = preview;
+        let info = Info::gather(&path, dims, format, has_alpha);
+        if let Some(gpu) = &mut self.gpu {
+            gpu.set_image_prepared(&image, None);
+        }
+        drop(image);
+        self.src = Some(Source {
+            dims,
+            format,
+            has_alpha,
+        });
+        self.info = Some(info);
+        let title = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Mithril".into());
+        if let Some(window) = &self.window {
+            window.set_title(&title);
+        }
+        self.image = None;
+        self.anim = None;
+        self.path = Some(path);
+        self.preview_active = true;
+        self.modified = false;
+        self.rotation = 0;
+        self.flipped = false;
+        self.cropped = false;
+        self.drag_hide = Fade::new(0.0);
+        self.dragging = false;
+        self.click_tracker.clear();
         self.view = View::new(self.config.fit_to_window);
         self.angle = Fade::new(0.0);
         self.appear = Fade { v: 0.0, to: 1.0 };
         self.header_dirty = true;
         self.sidebar_dirty = true;
+        self.apply_load_mode(mode, None);
+        self.redraw();
+    }
+
+    fn apply_load_mode(&mut self, mode: LoadMode, siblings: Option<(Vec<PathBuf>, usize)>) {
         match mode {
             LoadMode::Startup => {
                 if let Some((list, index)) = siblings {
@@ -799,7 +855,6 @@ impl App {
             }
             LoadMode::AfterDelete => self.prefetch_neighbors(),
         }
-        self.redraw();
     }
 
     fn start_load(&mut self, path: PathBuf, mode: LoadMode) {
@@ -808,18 +863,27 @@ impl App {
         }
         let gen_id = self.load_seq.fetch_add(1, Ordering::Relaxed) + 1;
         self.pending_load = None;
-        if let Some(loaded) = self.prefetcher.take(&path) {
-            let dims = loaded.image.dimensions();
-            let info = Info::gather(&path, dims, loaded.format, loaded.has_alpha);
-            let max_tex = self.gpu.as_ref().map_or(16_384, Gpu::max_texture_size);
-            let texture = if loaded.anim.is_none() {
-                prepare_texture(&loaded.image, max_tex)
-            } else {
-                None
-            };
-            self.install_loaded(path, loaded, info, texture, mode, None);
-            return;
+        match self.prefetcher.take(&path) {
+            Some(Cached::Full(loaded)) => {
+                let dims = loaded.image.dimensions();
+                let info = Info::gather(&path, dims, loaded.format, loaded.has_alpha);
+                let max_tex = self.gpu.as_ref().map_or(16_384, Gpu::max_texture_size);
+                let texture = if loaded.anim.is_none() {
+                    prepare_texture(&loaded.image, max_tex)
+                } else {
+                    None
+                };
+                self.install_loaded(path, loaded, info, texture, mode, None);
+            }
+            Some(Cached::Preview(preview)) => {
+                self.spawn_full_load(path.clone(), mode, gen_id);
+                self.install_preview(path, preview, mode);
+            }
+            None => self.spawn_full_load(path, mode, gen_id),
         }
+    }
+
+    fn spawn_full_load(&mut self, path: PathBuf, mode: LoadMode, gen_id: u64) {
         self.pending_load = Some(PendingLoad {
             gen_id,
             path: path.clone(),
@@ -1244,7 +1308,7 @@ impl App {
     }
 
     fn rotate(&mut self, clockwise: bool) {
-        if self.crop_active() || self.dialog.is_some() || !self.has_image() {
+        if self.crop_active() || self.dialog.is_some() || !self.has_image() || self.preview_active {
             return;
         }
         self.rotation = if clockwise ^ self.flipped {
@@ -1274,7 +1338,7 @@ impl App {
     }
 
     fn flip(&mut self, horizontal: bool) {
-        if self.crop_active() || self.dialog.is_some() || !self.has_image() {
+        if self.crop_active() || self.dialog.is_some() || !self.has_image() || self.preview_active {
             return;
         }
         if horizontal {
@@ -1300,6 +1364,9 @@ impl App {
     }
 
     fn set_wallpaper(&mut self) {
+        if self.preview_active {
+            return;
+        }
         let Some(path) = self.path.clone() else {
             return;
         };
@@ -1338,7 +1405,11 @@ impl App {
     }
 
     fn copy_image(&mut self) {
-        if self.copying.is_some() || self.pending_work.is_some() || self.pending_load.is_some() {
+        if self.copying.is_some()
+            || self.pending_work.is_some()
+            || self.pending_load.is_some()
+            || self.preview_active
+        {
             return;
         }
         let snapshot = self
@@ -1390,6 +1461,9 @@ impl App {
     }
 
     fn request_delete(&mut self) {
+        if self.preview_active {
+            return;
+        }
         let Some(path) = self.path.clone() else {
             return;
         };
@@ -1583,7 +1657,7 @@ impl App {
     }
 
     fn start_crop(&mut self) {
-        if self.crop_active() || self.dialog.is_some() {
+        if self.crop_active() || self.dialog.is_some() || self.preview_active {
             return;
         }
         if self.anim.is_some() {
@@ -1687,7 +1761,7 @@ impl App {
     }
 
     fn apply_crop(&mut self) {
-        if self.pending_work.is_some() || self.pending_load.is_some() {
+        if self.pending_work.is_some() || self.pending_load.is_some() || self.preview_active {
             return;
         }
         let Some(c) = self.crop.take() else {
@@ -1865,7 +1939,8 @@ impl App {
                 self.finish_dialog(el);
             }
             DialogAction::Save => {
-                if self.pending_work.is_some() || self.pending_load.is_some() {
+                if self.pending_work.is_some() || self.pending_load.is_some() || self.preview_active
+                {
                     return;
                 }
                 match self.start_save_copy(SaveCopyGoal::FinishAfter) {
@@ -1880,7 +1955,8 @@ impl App {
                 }
             }
             DialogAction::CropReplace => {
-                if self.pending_work.is_some() || self.pending_load.is_some() {
+                if self.pending_work.is_some() || self.pending_load.is_some() || self.preview_active
+                {
                     return;
                 }
                 self.crop_backup = None;
@@ -1890,7 +1966,8 @@ impl App {
                 }
             }
             DialogAction::CropCopy => {
-                if self.pending_work.is_some() || self.pending_load.is_some() {
+                if self.pending_work.is_some() || self.pending_load.is_some() || self.preview_active
+                {
                     return;
                 }
                 self.crop_backup = None;
@@ -1957,6 +2034,9 @@ impl App {
     }
 
     fn start_save_copy(&mut self, goal: SaveCopyGoal) -> Result<(), String> {
+        if self.preview_active {
+            return Err("image is still loading".into());
+        }
         let path = self.path.clone().ok_or("no path")?;
         let orig_ext = path
             .extension()
@@ -2066,6 +2146,9 @@ impl App {
     }
 
     fn start_overwrite(&mut self) -> Result<(), String> {
+        if self.preview_active {
+            return Err("image is still loading".into());
+        }
         let path = self.path.clone().ok_or("no path")?;
         let orig_ext = path
             .extension()
@@ -2142,7 +2225,7 @@ impl App {
     }
 
     fn print(&mut self) {
-        if self.printing || self.pending_work.is_some() {
+        if self.printing || self.pending_work.is_some() || self.preview_active {
             return;
         }
         let anim_frame = self.anim.as_ref().map(|a| a.current().clone());
@@ -2965,8 +3048,8 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
-            UserEvent::Prefetched(job_gen, path, loaded) => {
-                self.prefetcher.insert(job_gen, path, *loaded);
+            UserEvent::Prefetched(job_gen, path, cached) => {
+                self.prefetcher.insert(job_gen, path, *cached);
             }
             UserEvent::Opened(gen_id, result) => self.handle_load_result(gen_id, result),
             UserEvent::Wallpaper(res) => match res {
