@@ -141,7 +141,6 @@ pub fn draw_header(
             cv.line(fx + d, fy + d, fx + d - a, fy + d, 1.5 * s, fc);
             cv.line(fx + d, fy + d, fx + d, fy + d - a, 1.5 * s, fc);
         }
-    
     }
 
     let (ox, oy) = lay.open_center();

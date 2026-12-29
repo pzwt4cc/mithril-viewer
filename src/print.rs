@@ -252,9 +252,12 @@ mod tests {
     #[test]
     fn test_write_temp_pdf_private_mode() {
         use std::os::unix::fs::PermissionsExt;
-        let path = write_temp_pdf(b"%PDF-1.4
+        let path = write_temp_pdf(
+            b"%PDF-1.4
 %%EOF
-").unwrap();
+",
+        )
+        .unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         let _ = fs::remove_file(&path);

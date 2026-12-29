@@ -126,37 +126,40 @@ fn detect_system_dark() -> Option<bool> {
             "color-scheme",
         ])
         .output()
-        && out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout);
-            if s.contains("u 1") {
-                return Some(true);
-            } else if s.contains("u 2") {
-                return Some(false);
-            }
+        && out.status.success()
+    {
+        let s = String::from_utf8_lossy(&out.stdout);
+        if s.contains("u 1") {
+            return Some(true);
+        } else if s.contains("u 2") {
+            return Some(false);
         }
+    }
 
     if let Ok(out) = std::process::Command::new("gsettings")
         .args(["get", "org.gnome.desktop.interface", "color-scheme"])
         .output()
-        && out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout).to_lowercase();
-            if s.contains("dark") {
-                return Some(true);
-            } else if s.contains("light") || s.contains("default") {
-                return Some(false);
-            }
+        && out.status.success()
+    {
+        let s = String::from_utf8_lossy(&out.stdout).to_lowercase();
+        if s.contains("dark") {
+            return Some(true);
+        } else if s.contains("light") || s.contains("default") {
+            return Some(false);
         }
+    }
 
     if let Ok(colorfgbg) = std::env::var("COLORFGBG") {
         let parts: Vec<&str> = colorfgbg.split(';').collect();
         if let Some(bg) = parts.last()
-            && let Ok(val) = bg.parse::<u32>() {
-                if val < 8 {
-                    return Some(true);
-                } else {
-                    return Some(false);
-                }
+            && let Ok(val) = bg.parse::<u32>()
+        {
+            if val < 8 {
+                return Some(true);
+            } else {
+                return Some(false);
             }
+        }
     }
 
     None

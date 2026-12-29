@@ -1,13 +1,13 @@
 use winit::window::CursorIcon;
 
 use crate::{
-    Fade, R_ITEM, R_PANEL, theme,
+    Fade, R_ITEM, R_PANEL,
     draw::Canvas,
     fonts::Fonts,
     gpu::{self, Gpu},
     i18n::tr,
     modal::CropBar,
-    surface,
+    surface, theme,
 };
 
 pub const RATIO_W: f32 = 128.0;
@@ -162,7 +162,14 @@ fn quad(gpu: &Gpu, slot: usize, x0: f32, y0: f32, x1: f32, y1: f32, a: f32) {
     }
 }
 
-pub fn draw_crop(gpu: &Gpu, s: f32, c: [f32; 4], im: [f32; 4], vp: (i32, i32, u32, u32), alpha: f32) {
+pub fn draw_crop(
+    gpu: &Gpu,
+    s: f32,
+    c: [f32; 4],
+    im: [f32; 4],
+    vp: (i32, i32, u32, u32),
+    alpha: f32,
+) {
     let (vx, vy, vw, vh) = vp;
     let (ix0, iy0) = (im[0].max(vx as f32), im[1].max(vy as f32));
     let (ix1, iy1) = (

@@ -90,9 +90,10 @@ impl Fonts {
             return (i, ch);
         }
         if let Some(a) = fold(ch)
-            && self.primary.lookup_glyph_index(a) != 0 {
-                return (0, a);
-            }
+            && self.primary.lookup_glyph_index(a) != 0
+        {
+            return (0, a);
+        }
         (0, ch)
     }
 

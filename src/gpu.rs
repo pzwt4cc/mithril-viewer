@@ -252,8 +252,8 @@ impl Gpu {
             let u_bgra = gl.get_uniform_location(program, "u_bgra");
             let max_tex = gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(1024) as u32;
             (
-                program, vao, u_rect, u_res, u_alpha, u_angle, u_xform, u_corner, u_checker, u_chk0, u_chk1,
-                u_bgra, max_tex,
+                program, vao, u_rect, u_res, u_alpha, u_angle, u_xform, u_corner, u_checker,
+                u_chk0, u_chk1, u_bgra, max_tex,
             )
         };
 
@@ -355,7 +355,14 @@ impl Gpu {
         unsafe {
             // On little-endian, 0xAARRGGBB lays out as [BB, GG, RR, AA]; shader swaps .bgra when u_bgra > 0.5.
             let bytes = std::slice::from_raw_parts(px.as_ptr().cast::<u8>(), px.len() * 4);
-            upload(&self.gl, &mut self.overlays[slot], w as i32, h as i32, bytes, false);
+            upload(
+                &self.gl,
+                &mut self.overlays[slot],
+                w as i32,
+                h as i32,
+                bytes,
+                false,
+            );
         }
         #[cfg(not(target_endian = "little"))]
         {
@@ -452,7 +459,11 @@ impl Gpu {
                 .uniform_4_f32(self.u_rect.as_ref(), rect.0, rect.1, rect.2, rect.3);
             self.gl.uniform_1_f32(self.u_alpha.as_ref(), alpha);
             self.gl.uniform_1_f32(self.u_angle.as_ref(), angle);
-            self.gl.uniform_2_f32(self.u_xform.as_ref(), base_rot, if flipped { 1.0 } else { 0.0 });
+            self.gl.uniform_2_f32(
+                self.u_xform.as_ref(),
+                base_rot,
+                if flipped { 1.0 } else { 0.0 },
+            );
             self.gl.uniform_1_f32(self.u_bgra.as_ref(), 0.0);
             self.gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             self.gl.uniform_1_f32(self.u_checker.as_ref(), 0.0);
@@ -489,7 +500,14 @@ impl Gpu {
             self.gl.uniform_1_f32(self.u_alpha.as_ref(), alpha);
             self.gl.uniform_1_f32(self.u_angle.as_ref(), angle);
             self.gl.uniform_2_f32(self.u_xform.as_ref(), 0.0, 0.0);
-            self.gl.uniform_1_f32(self.u_bgra.as_ref(), if cfg!(target_endian = "little") { 1.0 } else { 0.0 });
+            self.gl.uniform_1_f32(
+                self.u_bgra.as_ref(),
+                if cfg!(target_endian = "little") {
+                    1.0
+                } else {
+                    0.0
+                },
+            );
             self.gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
         }
     }
@@ -844,7 +862,11 @@ mod tests {
 
         let mut split = RgbaImage::new(4, 2);
         for x in 0..4 {
-            let c = if x < 2 { [255, 0, 0, 255] } else { [0, 0, 255, 128] };
+            let c = if x < 2 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 128]
+            };
             for y in 0..2 {
                 split.put_pixel(x, y, image::Rgba(c));
             }

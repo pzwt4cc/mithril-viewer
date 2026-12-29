@@ -301,9 +301,10 @@ pub fn load(path: &Path) -> Result<Loaded, Box<dyn Error>> {
     }
 
     if format.is_none()
-        && let Ok(loaded) = load_svg(path) {
-            return Ok(loaded);
-        }
+        && let Ok(loaded) = load_svg(path)
+    {
+        return Ok(loaded);
+    }
 
     buf.rewind()?;
     let mut reader = ImageReader::new(buf);
@@ -407,7 +408,8 @@ fn load_animated<'a, D: AnimationDecoder<'a>>(
 }
 
 const EXTENSIONS: &[&str] = &[
-    "jpg", "jpeg", "png", "apng", "gif", "webp", "bmp", "svg", "svgz", "avif", "ico", "tiff", "tif", "qoi",
+    "jpg", "jpeg", "png", "apng", "gif", "webp", "bmp", "svg", "svgz", "avif", "ico", "tiff",
+    "tif", "qoi",
 ];
 
 fn is_supported(path: &Path) -> bool {
@@ -457,11 +459,15 @@ mod tests {
     #[test]
     fn test_svg_bomb_limit_and_xml_escape() {
         use std::io::Write;
-        assert_eq!(escape_xml_attr(r#"a"b&c<d>e'f"#), "a&quot;b&amp;c&lt;d&gt;e&apos;f");
+        assert_eq!(
+            escape_xml_attr(r#"a"b&c<d>e'f"#),
+            "a&quot;b&amp;c&lt;d&gt;e&apos;f"
+        );
         assert!(!anim_frame_within_limit((10_000, 10_000)));
         assert!(anim_frame_within_limit((1000, 1000)));
 
-        let path = std::env::temp_dir().join(format!("mithril_svg_bomb_{}.svgz", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("mithril_svg_bomb_{}.svgz", std::process::id()));
         let mut gz = flate2::write::GzEncoder::new(
             File::create(&path).unwrap(),
             flate2::Compression::fast(),
@@ -600,11 +606,8 @@ mod tests {
 
     #[test]
     fn test_load_static_single_open_formats() {
-        let img = DynamicImage::ImageRgba8(RgbaImage::from_pixel(
-            2,
-            2,
-            image::Rgba([10, 20, 30, 255]),
-        ));
+        let img =
+            DynamicImage::ImageRgba8(RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255])));
         for (ext, fmt) in [
             ("png", ImageFormat::Png),
             ("webp", ImageFormat::WebP),

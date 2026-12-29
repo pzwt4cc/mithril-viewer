@@ -51,15 +51,18 @@ use crop::{
 };
 use draw::{Canvas, ellipsize, text_width};
 use fonts::Fonts;
-use gesture::{ClickTracker, PinchTracker, ScrollAction, ScrollTracker, SwipeTracker, TouchAction, TouchTracker};
+use gesture::{
+    ClickTracker, PinchTracker, ScrollAction, ScrollTracker, SwipeTracker, TouchAction,
+    TouchTracker,
+};
 use gpu::Gpu;
 use i18n::tr;
 use info::Info;
 use layout::{EDGE, Hit, LOGO_S, Layout, START_H, START_W};
 use menu::{Action, Menu};
-use prefetch::Prefetcher;
 use modal::{BarAction, CropBar, CropField, Dialog, DialogAction};
 use nav::first_image;
+use prefetch::Prefetcher;
 use theme::ThemeMode;
 use ui::{draw_header, draw_sidebar, draw_start};
 use view::{View, fill_scale, fit_scale};
@@ -68,7 +71,8 @@ use wayland_gestures::{GestureEvent, WaylandGestures};
 const APP_ID: &str = "io.github.pzwt4cc.mithril-viewer";
 const RELOAD_THRESHOLD_BYTES: usize = 128 * 1024 * 1024;
 
-static ICON_PNG: &[u8] = include_bytes!("../data/icons/hicolor/256x256/apps/io.github.pzwt4cc.mithril-viewer.png");
+static ICON_PNG: &[u8] =
+    include_bytes!("../data/icons/hicolor/256x256/apps/io.github.pzwt4cc.mithril-viewer.png");
 
 fn window_icon() -> Option<Icon> {
     let img = image::load_from_memory_with_format(ICON_PNG, ImageFormat::Png)
@@ -344,7 +348,9 @@ struct PreparedLoad {
 #[derive(Clone, Copy)]
 enum LoadMode {
     Startup,
-    Open { rescan: bool },
+    Open {
+        rescan: bool,
+    },
     Navigate {
         target_index: usize,
         delta: isize,
@@ -782,7 +788,9 @@ impl App {
             LoadMode::Open { rescan: true } => self.rescan(),
             LoadMode::Open { rescan: false } => {}
             LoadMode::Navigate {
-                target_index, delta, ..
+                target_index,
+                delta,
+                ..
             } => {
                 self.index = target_index;
                 self.nav_dir = delta;
@@ -902,7 +910,11 @@ impl App {
     }
 
     fn handle_load_result(&mut self, gen_id: u64, result: Result<Box<PreparedLoad>, String>) {
-        if self.pending_load.as_ref().is_none_or(|p| p.gen_id != gen_id) {
+        if self
+            .pending_load
+            .as_ref()
+            .is_none_or(|p| p.gen_id != gen_id)
+        {
             return;
         }
         let Some(pending) = self.pending_load.take() else {
@@ -977,7 +989,13 @@ impl App {
             .map(|d| d.to_path_buf());
         std::thread::spawn(move || {
             let mut dlg = rfd::FileDialog::new()
-                .add_filter("Images", &["png", "apng", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "svgz", "avif", "ico", "tiff", "tif", "qoi"])
+                .add_filter(
+                    "Images",
+                    &[
+                        "png", "apng", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "svgz", "avif",
+                        "ico", "tiff", "tif", "qoi",
+                    ],
+                )
                 .add_filter("All Files", &["*"]);
             if let Some(dir) = start {
                 dlg = dlg.set_directory(dir);
@@ -1347,9 +1365,11 @@ impl App {
                 let result = (|| -> Result<String, String> {
                     let base = match snapshot {
                         Some(img) => img,
-                        None => loader::load(path.as_ref().ok_or("no path")?)
-                            .map_err(|e| e.to_string())?
-                            .image,
+                        None => {
+                            loader::load(path.as_ref().ok_or("no path")?)
+                                .map_err(|e| e.to_string())?
+                                .image
+                        }
                     };
                     let img = if rotation != 0 || flipped {
                         materialize_transform(base, rotation, flipped)
@@ -1433,10 +1453,7 @@ impl App {
     fn zoom_at_center(&mut self, steps: f32) {
         let Some(lay) = self.layout() else { return };
         let (vx, vy, vw, vh) = lay.viewport();
-        let center = (
-            vx as f64 + vw as f64 * 0.5,
-            vy as f64 + vh as f64 * 0.5,
-        );
+        let center = (vx as f64 + vw as f64 * 0.5, vy as f64 + vh as f64 * 0.5);
         self.zoom_at_point(center, steps, false);
     }
 
@@ -1504,13 +1521,14 @@ impl App {
             window.request_redraw();
         }
 
-        let mut icon = if window.is_maximized() || window.fullscreen().is_some() || self.dialog.is_some() {
-            CursorIcon::Default
-        } else {
-            edge_dir(self.cursor, lay.win, (EDGE * lay.scale) as f64)
-                .map(dir_icon)
-                .unwrap_or(CursorIcon::Default)
-        };
+        let mut icon =
+            if window.is_maximized() || window.fullscreen().is_some() || self.dialog.is_some() {
+                CursorIcon::Default
+            } else {
+                edge_dir(self.cursor, lay.win, (EDGE * lay.scale) as f64)
+                    .map(dir_icon)
+                    .unwrap_or(CursorIcon::Default)
+            };
         if icon == CursorIcon::Default && self.dialog.is_none() {
             let dragging = self.crop.as_ref().and_then(|c| c.drag.map(|d| d.handle));
             let h = dragging.or_else(|| self.crop_hit(&lay, self.cursor));
@@ -1627,9 +1645,10 @@ impl App {
             ((c.rect[0] + c.rect[2]) / 2.0, (c.rect[1] + c.rect[3]) / 2.0)
         };
         if let Some(r) = self.crop_ratio()
-            && let Some(c) = &mut self.crop {
-                c.rect = ratio_rect(r, center, iw as f32, ih as f32);
-            }
+            && let Some(c) = &mut self.crop
+        {
+            c.rect = ratio_rect(r, center, iw as f32, ih as f32);
+        }
         self.ratio_dirty = true;
         self.redraw();
     }
@@ -1699,10 +1718,7 @@ impl App {
                 run_crop_job(job).map(Box::new)
             }))
             .unwrap_or_else(|_| Err("crop thread panicked".into()));
-            let _ = proxy.send_event(UserEvent::WorkDone(
-                id,
-                Box::new(WorkResult::Crop(res)),
-            ));
+            let _ = proxy.send_event(UserEvent::WorkDone(id, Box::new(WorkResult::Crop(res))));
         });
         self.redraw();
     }
@@ -1948,7 +1964,13 @@ impl App {
             .unwrap_or_default();
         let same_fmt = matches!(
             self.src.and_then(|s| s.format),
-            Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP | ImageFormat::Bmp)
+            Some(
+                ImageFormat::Png
+                    | ImageFormat::Jpeg
+                    | ImageFormat::Gif
+                    | ImageFormat::WebP
+                    | ImageFormat::Bmp
+            )
         ) && !orig_ext.is_empty();
         let (fmt, ext) = match self.src.and_then(|s| s.format) {
             Some(
@@ -1977,11 +1999,8 @@ impl App {
             n += 1;
         }
 
-        let direct = !self.modified
-            && !self.cropped
-            && self.rotation == 0
-            && !self.flipped
-            && same_fmt;
+        let direct =
+            !self.modified && !self.cropped && self.rotation == 0 && !self.flipped && same_fmt;
         let (rotation, flipped) = if self.anim.is_none() {
             (self.rotation, self.flipped)
         } else {
@@ -2316,9 +2335,10 @@ impl App {
             image_moving = true;
         }
         if let Some(c) = &mut self.crop
-            && c.appear.step(dt, 20.0) {
-                busy = true;
-            }
+            && c.appear.step(dt, 20.0)
+        {
+            busy = true;
+        }
         if self
             .crop
             .as_ref()
@@ -2328,10 +2348,11 @@ impl App {
             busy = true;
         }
         if let Some(menu) = &mut self.menu
-            && menu.step(dt) {
-                busy = true;
-                self.menu_dirty = true;
-            }
+            && menu.step(dt)
+        {
+            busy = true;
+            self.menu_dirty = true;
+        }
         if let Some(t) = &mut self.toast {
             if now >= t.until {
                 t.appear.to = 0.0;
@@ -2384,7 +2405,10 @@ impl App {
         if self.header_dirty {
             self.header_dirty = false;
             let mut hb = vec![0u32; (w * hh) as usize];
-            let is_fullscreen = self.window.as_ref().is_some_and(|w| w.fullscreen().is_some());
+            let is_fullscreen = self
+                .window
+                .as_ref()
+                .is_some_and(|w| w.fullscreen().is_some());
             draw_header(
                 &mut Canvas {
                     px: &mut hb,
@@ -2455,44 +2479,45 @@ impl App {
 
         let mut toast_buf = None;
         if let Some(t) = &mut self.toast
-            && t.dirty {
-                t.dirty = false;
-                let s = lay.scale;
-                let px = 14.0 * s;
-                let max_w = (vw as f32 - 80.0 * s).max(40.0 * s);
-                let text = ellipsize(&self.font, &t.text, px, max_w);
-                let tw = text_width(&self.font, &text, px);
-                let pad = (SHADOW_PAD * s).round();
-                let (bw, bh) = (
-                    (tw + 36.0 * s + 2.0 * pad).ceil() as u32,
-                    (38.0 * s + 2.0 * pad).ceil() as u32,
-                );
-                let mut tb = vec![0u32; (bw * bh) as usize];
-                {
-                    let mut cv = Canvas {
-                        px: &mut tb,
-                        w: bw,
-                        h: bh,
-                        ox: 0,
-                        oy: 0,
-                        clip: None,
-                    };
-                    let (fw, fh) = (bw as f32 - 2.0 * pad, bh as f32 - 2.0 * pad);
-                    surface(&mut cv, pad, pad, fw, fh, R_PILL * s, s);
-                    if let Some(lm) = self.font.horizontal_line_metrics(px) {
-                        let baseline = pad + fh / 2.0 + (lm.ascent + lm.descent) / 2.0;
-                        cv.text(
-                            &self.font,
-                            &text,
-                            pad + (fw - tw) / 2.0,
-                            baseline,
-                            px,
-                            theme::current().text,
-                        );
-                    }
+            && t.dirty
+        {
+            t.dirty = false;
+            let s = lay.scale;
+            let px = 14.0 * s;
+            let max_w = (vw as f32 - 80.0 * s).max(40.0 * s);
+            let text = ellipsize(&self.font, &t.text, px, max_w);
+            let tw = text_width(&self.font, &text, px);
+            let pad = (SHADOW_PAD * s).round();
+            let (bw, bh) = (
+                (tw + 36.0 * s + 2.0 * pad).ceil() as u32,
+                (38.0 * s + 2.0 * pad).ceil() as u32,
+            );
+            let mut tb = vec![0u32; (bw * bh) as usize];
+            {
+                let mut cv = Canvas {
+                    px: &mut tb,
+                    w: bw,
+                    h: bh,
+                    ox: 0,
+                    oy: 0,
+                    clip: None,
+                };
+                let (fw, fh) = (bw as f32 - 2.0 * pad, bh as f32 - 2.0 * pad);
+                surface(&mut cv, pad, pad, fw, fh, R_PILL * s, s);
+                if let Some(lm) = self.font.horizontal_line_metrics(px) {
+                    let baseline = pad + fh / 2.0 + (lm.ascent + lm.descent) / 2.0;
+                    cv.text(
+                        &self.font,
+                        &text,
+                        pad + (fw - tw) / 2.0,
+                        baseline,
+                        px,
+                        theme::current().text,
+                    );
                 }
-                toast_buf = Some((tb, bw, bh));
             }
+            toast_buf = Some((tb, bw, bh));
+        }
 
         let crop_scr = match &self.crop {
             Some(c) => self.crop_screen(&lay, c.rect),
@@ -2514,24 +2539,25 @@ impl App {
 
         let mut bar_buf = None;
         if let Some(c) = &mut self.crop
-            && c.bar_dirty {
-                c.bar_dirty = false;
-                let pad = c.bar.pad();
-                let (bw, bh) = ((c.bar.w + 2 * pad) as u32, (c.bar.h + 2 * pad) as u32);
-                let mut bb = vec![0u32; (bw * bh) as usize];
-                c.bar.draw(
-                    &mut Canvas {
-                        px: &mut bb,
-                        w: bw,
-                        h: bh,
-                        ox: -pad,
-                        oy: -pad,
-                        clip: None,
-                    },
-                    &self.font,
-                );
-                bar_buf = Some((bb, bw, bh));
-            }
+            && c.bar_dirty
+        {
+            c.bar_dirty = false;
+            let pad = c.bar.pad();
+            let (bw, bh) = ((c.bar.w + 2 * pad) as u32, (c.bar.h + 2 * pad) as u32);
+            let mut bb = vec![0u32; (bw * bh) as usize];
+            c.bar.draw(
+                &mut Canvas {
+                    px: &mut bb,
+                    w: bw,
+                    h: bh,
+                    ox: -pad,
+                    oy: -pad,
+                    clip: None,
+                },
+                &self.font,
+            );
+            bar_buf = Some((bb, bw, bh));
+        }
 
         let mut dialog_buf = None;
         if self.dialog_dirty {
@@ -2674,9 +2700,10 @@ impl App {
         let draw_flip = self.anim.is_none() && self.flipped;
         let Some(gpu) = self.gpu.as_mut() else { return };
         if let Some(anim) = &mut self.anim
-            && let Some(frame) = anim.take_dirty() {
-                gpu.set_anim_frame(frame);
-            }
+            && let Some(frame) = anim.take_dirty()
+        {
+            gpu.set_anim_frame(frame);
+        }
         if let Some(hb) = &header {
             gpu.set_overlay(gpu::HEADER, hb, w, hh);
         }
@@ -2790,24 +2817,24 @@ impl App {
             gpu.draw_overlay(gpu::MENU, bx, by + lift, menu.appear.v);
         }
         if let Some(t) = &self.toast
-            && let Some((bw, bh)) = gpu.overlay_size(gpu::TOAST) {
-                let x = vx + (vw as i32 - bw) / 2;
-                let lift = if self.crop.as_ref().is_some_and(|c| !c.canceling) {
-                    (56.0 * lay.scale) as i32
-                } else {
-                    0
-                };
-                let y = vy + vh as i32 - bh - (28.0 * lay.scale) as i32 - lift
-                    + lay.pad()
-                    + ((1.0 - t.appear.v) * 8.0 * lay.scale) as i32;
-                gpu.draw_overlay(gpu::TOAST, x, y, t.appear.v);
-            }
-        if show_spinner
-            && let Some((bw, bh)) = gpu.overlay_size(gpu::LOADING) {
-                let x = vx + (vw as i32 - bw) / 2;
-                let y = vy + (vh as i32 - bh) / 2;
-                gpu.draw_overlay(gpu::LOADING, x, y, 1.0);
-            }
+            && let Some((bw, bh)) = gpu.overlay_size(gpu::TOAST)
+        {
+            let x = vx + (vw as i32 - bw) / 2;
+            let lift = if self.crop.as_ref().is_some_and(|c| !c.canceling) {
+                (56.0 * lay.scale) as i32
+            } else {
+                0
+            };
+            let y = vy + vh as i32 - bh - (28.0 * lay.scale) as i32 - lift
+                + lay.pad()
+                + ((1.0 - t.appear.v) * 8.0 * lay.scale) as i32;
+            gpu.draw_overlay(gpu::TOAST, x, y, t.appear.v);
+        }
+        if show_spinner && let Some((bw, bh)) = gpu.overlay_size(gpu::LOADING) {
+            let x = vx + (vw as i32 - bw) / 2;
+            let y = vy + (vh as i32 - bh) / 2;
+            gpu.draw_overlay(gpu::LOADING, x, y, 1.0);
+        }
         if let Some(d) = &self.dialog {
             gpu.draw_overlay_scaled(gpu::BLACK, (0.0, 0.0, w as f32, h as f32), 0.5);
             let (dx, dy) = d.origin(lay.win);
@@ -2859,11 +2886,8 @@ impl ApplicationHandler<UserEvent> for App {
                 gpu.set_overlay(gpu::BG, &theme::bg_texture(), 1, 1);
                 gpu.set_overlay(gpu::BLACK, &[0xff00_0000], 1, 1);
                 gpu.set_overlay(gpu::WHITE, &[0xffff_ffff], 1, 1);
-                self.wayland_gestures = wayland_gestures::start(
-                    &window,
-                    self.proxy.clone(),
-                    UserEvent::WaylandGesture,
-                );
+                self.wayland_gestures =
+                    wayland_gestures::start(&window, self.proxy.clone(), UserEvent::WaylandGesture);
                 if self.start_fullscreen {
                     self.start_fullscreen = false;
                     window.set_fullscreen(Some(Fullscreen::Borderless(None)));
@@ -3034,22 +3058,22 @@ impl ApplicationHandler<UserEvent> for App {
                 self.alt_pending = false;
                 if let Some(c) = &mut self.crop
                     && let Some(field) = c.bar.editing
-                        && let Some(txt) = event.text.as_ref() {
-                            let digits: String =
-                                txt.chars().filter(|ch| ch.is_ascii_digit()).collect();
-                            if !digits.is_empty() {
-                                let buf = match field {
-                                    CropField::W => &mut c.bar.buf_w,
-                                    CropField::H => &mut c.bar.buf_h,
-                                };
-                                if buf.len() < 5 {
-                                    buf.push_str(&digits);
-                                    c.bar_dirty = true;
-                                    self.redraw();
-                                    return;
-                                }
-                            }
+                    && let Some(txt) = event.text.as_ref()
+                {
+                    let digits: String = txt.chars().filter(|ch| ch.is_ascii_digit()).collect();
+                    if !digits.is_empty() {
+                        let buf = match field {
+                            CropField::W => &mut c.bar.buf_w,
+                            CropField::H => &mut c.bar.buf_h,
+                        };
+                        if buf.len() < 5 {
+                            buf.push_str(&digits);
+                            c.bar_dirty = true;
+                            self.redraw();
+                            return;
                         }
+                    }
+                }
                 if event.repeat && !is_repeat_key(event.physical_key) {
                     return;
                 }
@@ -3066,17 +3090,22 @@ impl ApplicationHandler<UserEvent> for App {
                 match event.physical_key {
                     PhysicalKey::Code(KeyCode::Escape) => {
                         if let Some(c) = &mut self.crop
-                            && c.bar.editing.is_some() {
-                                c.bar.editing = None;
-                                c.bar_dirty = true;
-                                self.redraw();
-                                return;
-                            }
+                            && c.bar.editing.is_some()
+                        {
+                            c.bar.editing = None;
+                            c.bar_dirty = true;
+                            self.redraw();
+                            return;
+                        }
                         if self.crop_active() {
                             self.cancel_crop();
                         } else if self.menu.is_some() {
                             self.close_menu();
-                        } else if self.window.as_ref().is_some_and(|w| w.fullscreen().is_some()) {
+                        } else if self
+                            .window
+                            .as_ref()
+                            .is_some_and(|w| w.fullscreen().is_some())
+                        {
                             self.toggle_fullscreen();
                         } else {
                             self.request_exit(el);
@@ -3084,10 +3113,11 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) => {
                         if let Some(c) = &mut self.crop
-                            && c.bar.editing.is_some() {
-                                self.commit_crop_field();
-                                return;
-                            }
+                            && c.bar.editing.is_some()
+                        {
+                            self.commit_crop_field();
+                            return;
+                        }
                         if self.crop_active() {
                             self.apply_crop();
                         } else if !self.has_image() {
@@ -3096,17 +3126,18 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     PhysicalKey::Code(KeyCode::Tab) => {
                         if let Some(c) = &mut self.crop
-                            && let Some(field) = c.bar.editing {
-                                self.commit_crop_field();
-                                if let Some(c) = &mut self.crop {
-                                    c.bar.editing = Some(match field {
-                                        CropField::W => CropField::H,
-                                        CropField::H => CropField::W,
-                                    });
-                                    c.bar_dirty = true;
-                                    self.redraw();
-                                }
+                            && let Some(field) = c.bar.editing
+                        {
+                            self.commit_crop_field();
+                            if let Some(c) = &mut self.crop {
+                                c.bar.editing = Some(match field {
+                                    CropField::W => CropField::H,
+                                    CropField::H => CropField::W,
+                                });
+                                c.bar_dirty = true;
+                                self.redraw();
                             }
+                        }
                     }
                     PhysicalKey::Code(KeyCode::Backspace) => {
                         if let Some(c) = &mut self.crop {
@@ -3242,8 +3273,9 @@ impl ApplicationHandler<UserEvent> for App {
                             MouseScrollDelta::PixelDelta(p) => p.y as f32 / (36.0 * scale),
                         };
                         let old = self.sidebar_scroll_target;
-                        self.sidebar_scroll_target =
-                            (self.sidebar_scroll_target - steps * 36.0 * scale).clamp(0.0, max_scroll);
+                        self.sidebar_scroll_target = (self.sidebar_scroll_target
+                            - steps * 36.0 * scale)
+                            .clamp(0.0, max_scroll);
                         if (old - self.sidebar_scroll_target).abs() > 0.1 {
                             self.update_pointer();
                             self.redraw();
@@ -3406,10 +3438,11 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     self.dragging = false;
                     if let Some(c) = &mut self.crop
-                        && c.drag.is_some() {
-                            c.drag = None;
-                            self.redraw();
-                        }
+                        && c.drag.is_some()
+                    {
+                        c.drag = None;
+                        self.redraw();
+                    }
                     return;
                 }
                 if self.dialog.is_some() {
@@ -3446,11 +3479,12 @@ impl ApplicationHandler<UserEvent> for App {
                 };
                 if !window.is_maximized()
                     && window.fullscreen().is_none()
-                    && let Some(dir) = edge_dir(self.cursor, lay.win, (EDGE * lay.scale) as f64) {
-                        self.click_tracker.clear();
-                        let _ = window.drag_resize_window(dir);
-                        return;
-                    }
+                    && let Some(dir) = edge_dir(self.cursor, lay.win, (EDGE * lay.scale) as f64)
+                {
+                    self.click_tracker.clear();
+                    let _ = window.drag_resize_window(dir);
+                    return;
+                }
                 if let Some(p) = self.bar_local(&lay) {
                     let action = self.crop.as_ref().and_then(|c| c.bar.action_at(p));
                     match action {
@@ -3489,9 +3523,10 @@ impl ApplicationHandler<UserEvent> for App {
                         }
                         None => {
                             if let Some(c) = &mut self.crop
-                                && c.bar.editing.is_some() {
-                                    self.commit_crop_field();
-                                }
+                                && c.bar.editing.is_some()
+                            {
+                                self.commit_crop_field();
+                            }
                         }
                     }
                     let on_bar = self.crop.as_ref().is_some_and(|c| {
@@ -3542,14 +3577,22 @@ impl ApplicationHandler<UserEvent> for App {
                         self.click_tracker.clear();
                         self.pick_file();
                     }
-                    None if (lay.header_visible || !self.view.is_zoomed()) && self.cursor.1 < lay.top_h as f64 && self.window.as_ref().is_some_and(|w| w.fullscreen().is_none()) => {
+                    None if (lay.header_visible || !self.view.is_zoomed())
+                        && self.cursor.1 < lay.top_h as f64
+                        && self
+                            .window
+                            .as_ref()
+                            .is_some_and(|w| w.fullscreen().is_none()) =>
+                    {
                         self.click_tracker.clear();
                         let _ = window.drag_window();
                     }
                     None if self.cursor.0 < (lay.win.0 as i32 - lay.sidebar_w) as f64 => {
                         if self.has_image()
                             && !self.crop_active()
-                            && self.click_tracker.on_press(self.cursor, lay.scale, Instant::now())
+                            && self
+                                .click_tracker
+                                .on_press(self.cursor, lay.scale, Instant::now())
                         {
                             self.toggle_zoom_at(self.cursor);
                         } else {
@@ -3575,10 +3618,11 @@ impl ApplicationHandler<UserEvent> for App {
                 self.update_modal_hover();
 
                 if let Some(menu) = &mut self.menu
-                    && menu.update_cursor(new, &self.font) {
-                        self.menu_dirty = true;
-                        self.redraw();
-                    }
+                    && menu.update_cursor(new, &self.font)
+                {
+                    self.menu_dirty = true;
+                    self.redraw();
+                }
 
                 self.update_pointer();
             }
@@ -3586,10 +3630,11 @@ impl ApplicationHandler<UserEvent> for App {
                 self.dragging = false;
                 self.click_tracker.clear();
                 if let Some(c) = &mut self.crop
-                    && c.drag.is_some() {
-                        c.drag = None;
-                        self.redraw();
-                    }
+                    && c.drag.is_some()
+                {
+                    c.drag = None;
+                    self.redraw();
+                }
             }
             WindowEvent::Focused(false) => {
                 self.alt_pending = false;
@@ -3601,10 +3646,11 @@ impl ApplicationHandler<UserEvent> for App {
                 self.touch_tracker.reset();
                 self.gesture_rotation = 0.0;
                 if let Some(c) = &mut self.crop
-                    && c.drag.is_some() {
-                        c.drag = None;
-                        self.redraw();
-                    }
+                    && c.drag.is_some()
+                {
+                    c.drag = None;
+                    self.redraw();
+                }
             }
             WindowEvent::DroppedFile(path) => self.open_external(path),
             WindowEvent::RedrawRequested => self.render(),
@@ -3719,7 +3765,11 @@ fn run_crop_job(job: CropJob) -> Result<CropOutcome, String> {
 
 static TEMP_SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
 
-fn write_image_atomic(target: &std::path::Path, img: &RgbaImage, fmt: ImageFormat) -> Result<(), String> {
+fn write_image_atomic(
+    target: &std::path::Path,
+    img: &RgbaImage,
+    fmt: ImageFormat,
+) -> Result<(), String> {
     use std::io::Write;
 
     let parent = match target.parent() {
@@ -3773,12 +3823,14 @@ fn write_image_atomic(target: &std::path::Path, img: &RgbaImage, fmt: ImageForma
 }
 
 fn run_save_copy_job(job: SaveCopyJob) -> SaveCopyDone {
-
     if job.direct {
         let result = std::fs::copy(&job.src_path, &job.out_path)
             .map(|_| job.out_path.clone())
             .map_err(|e| e.to_string());
-        return SaveCopyDone { result, image: None };
+        return SaveCopyDone {
+            result,
+            image: None,
+        };
     }
     let had_image = job.image.is_some();
     let raw = match job.image {
@@ -3808,7 +3860,6 @@ fn run_save_copy_job(job: SaveCopyJob) -> SaveCopyDone {
 }
 
 fn run_overwrite_job(job: OverwriteJob) -> OverwriteDone {
-
     let had_image = job.image.is_some();
     let raw = match job.image {
         Some(img) => img,
@@ -3880,7 +3931,9 @@ fn parse_theme_flag(val: &str) -> Result<ThemeMode, String> {
         "neutral" => Ok(ThemeMode::Neutral),
         "dark" => Ok(ThemeMode::Dark),
         "light" => Ok(ThemeMode::Light),
-        other => Err(format!("invalid theme '{other}' (expected system, neutral, dark, light)")),
+        other => Err(format!(
+            "invalid theme '{other}' (expected system, neutral, dark, light)"
+        )),
     }
 }
 
@@ -4001,7 +4054,10 @@ fn main() {
         Some(p) if p.is_dir() => match first_image(&p) {
             Some(first) => Some(first),
             None => {
-                eprintln!("mithril-viewer: no supported images found in {}", p.display());
+                eprintln!(
+                    "mithril-viewer: no supported images found in {}",
+                    p.display()
+                );
                 std::process::exit(1);
             }
         },
@@ -4042,7 +4098,6 @@ fn main() {
 
     event_loop.run_app(&mut app).unwrap();
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -4258,8 +4313,7 @@ mod tests {
 
     #[test]
     fn test_write_image_atomic_preserves_original_on_error() {
-        let dir =
-            std::env::temp_dir().join(format!("mithril_atomic_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mithril_atomic_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let target = dir.join("orig.png");
@@ -4280,14 +4334,27 @@ mod tests {
 
     #[test]
     fn test_parse_cli_flags_and_errors() {
-        let os = |xs: &[&str]| xs.iter().map(|s| std::ffi::OsString::from(*s)).collect::<Vec<_>>();
+        let os = |xs: &[&str]| {
+            xs.iter()
+                .map(|s| std::ffi::OsString::from(*s))
+                .collect::<Vec<_>>()
+        };
 
         assert!(parse_cli(os(&["-h"])).unwrap().help);
         assert!(parse_cli(os(&["--help"])).unwrap().help);
         assert!(parse_cli(os(&["-V"])).unwrap().version);
         assert!(parse_cli(os(&["--version"])).unwrap().version);
 
-        let parsed = parse_cli(os(&["-f", "-F", "-t", "dark", "--lang=ru", "--", "-odd.png"])).unwrap();
+        let parsed = parse_cli(os(&[
+            "-f",
+            "-F",
+            "-t",
+            "dark",
+            "--lang=ru",
+            "--",
+            "-odd.png",
+        ]))
+        .unwrap();
         assert!(parsed.fullscreen);
         assert!(parsed.fit);
         assert_eq!(parsed.theme, Some(ThemeMode::Dark));

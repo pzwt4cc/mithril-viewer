@@ -283,4 +283,3 @@ pub fn wrap(font: &Fonts, s: &str, px: f32, max_w: f32) -> Vec<String> {
     }
     lines
 }
-

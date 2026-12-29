@@ -92,7 +92,11 @@ pub fn context_entries(mode: DeleteMode, fit_to_window: bool) -> Vec<Entry> {
         item(Action::RotateLeft, tr("menu.rotate_left"), "Shift+R"),
         item(Action::RotateRight, tr("menu.rotate_right"), "R"),
         item(Action::FlipHorizontal, tr("menu.flip_horizontal"), "Ctrl+R"),
-        item(Action::FlipVertical, tr("menu.flip_vertical"), "Ctrl+Shift+R"),
+        item(
+            Action::FlipVertical,
+            tr("menu.flip_vertical"),
+            "Ctrl+Shift+R",
+        ),
         item(Action::Crop, tr("menu.crop"), "C"),
         item(Action::Fullscreen, tr("menu.fullscreen"), "F11"),
         Entry::Separator,
@@ -579,8 +583,7 @@ impl Menu {
         {
             let max_scroll = sub.content_h - sub.h as f32;
             let old = sub.scroll_target;
-            sub.scroll_target =
-                (sub.scroll_target - dy * 36.0 * self.scale).clamp(0.0, max_scroll);
+            sub.scroll_target = (sub.scroll_target - dy * 36.0 * self.scale).clamp(0.0, max_scroll);
             return (old - sub.scroll_target).abs() > 0.1;
         }
 
@@ -1027,8 +1030,24 @@ mod tests {
     #[test]
     fn test_context_menu_contains_flip_actions() {
         let entries = context_entries(DeleteMode::Trash, false);
-        let has_fh = entries.iter().any(|e| matches!(e, Entry::Item { action: Action::FlipHorizontal, .. }));
-        let has_fv = entries.iter().any(|e| matches!(e, Entry::Item { action: Action::FlipVertical, .. }));
+        let has_fh = entries.iter().any(|e| {
+            matches!(
+                e,
+                Entry::Item {
+                    action: Action::FlipHorizontal,
+                    ..
+                }
+            )
+        });
+        let has_fv = entries.iter().any(|e| {
+            matches!(
+                e,
+                Entry::Item {
+                    action: Action::FlipVertical,
+                    ..
+                }
+            )
+        });
         assert!(has_fh);
         assert!(has_fv);
     }
