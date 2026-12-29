@@ -1,5 +1,7 @@
 use std::{
     collections::HashMap,
+    fs::File,
+    io::{BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
@@ -156,19 +158,71 @@ impl Drop for Prefetcher {
 }
 
 fn exceeds_cache_budget(path: &Path) -> bool {
-    let Ok(reader) = image::ImageReader::open(path) else {
-        return false;
-    };
-    let Ok(reader) = reader.with_guessed_format() else {
-        return false;
-    };
-    let Ok((w, h)) = reader.into_dimensions() else {
+    let Some((w, h)) = header_dimensions(path) else {
         return false;
     };
     (w as u64)
         .checked_mul(h as u64)
         .and_then(|p| p.checked_mul(4))
         .is_some_and(|bytes| bytes > MAX_CACHE_BYTES as u64)
+}
+
+fn header_dimensions(path: &Path) -> Option<(u32, u32)> {
+    let file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut reader = BufReader::new(file);
+    let mut signature = [0u8; 2];
+    reader.read_exact(&mut signature).ok()?;
+    if signature == [0xFF, 0xD8] {
+        return jpeg_dimensions(&mut reader, len);
+    }
+    drop(reader);
+    let reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    reader.into_dimensions().ok()
+}
+
+fn jpeg_dimensions<R: Read + Seek>(reader: &mut R, len: u64) -> Option<(u32, u32)> {
+    loop {
+        let mut byte = [0u8; 1];
+        loop {
+            reader.read_exact(&mut byte).ok()?;
+            if byte[0] == 0xFF {
+                break;
+            }
+        }
+        let mut marker = 0xFF;
+        while marker == 0xFF {
+            reader.read_exact(&mut byte).ok()?;
+            marker = byte[0];
+        }
+        match marker {
+            0x00 | 0xD8 | 0xD9 | 0xDA => return None,
+            0x01 | 0xD0..=0xD7 => continue,
+            _ => {}
+        }
+        let mut segment_len = [0u8; 2];
+        reader.read_exact(&mut segment_len).ok()?;
+        let segment_len = u16::from_be_bytes(segment_len) as u64;
+        if segment_len < 2 {
+            return None;
+        }
+        if matches!(
+            marker,
+            0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+        ) {
+            let mut sof = [0u8; 5];
+            reader.read_exact(&mut sof).ok()?;
+            let height = u16::from_be_bytes([sof[1], sof[2]]) as u32;
+            let width = u16::from_be_bytes([sof[3], sof[4]]) as u32;
+            return (width > 0 && height > 0).then_some((width, height));
+        }
+        let skip = segment_len - 2;
+        let pos = reader.stream_position().ok()?;
+        if pos.checked_add(skip)? > len {
+            return None;
+        }
+        reader.seek(SeekFrom::Current(skip as i64)).ok()?;
+    }
 }
 
 fn loaded_bytes(loaded: &Loaded) -> usize {
@@ -252,6 +306,31 @@ mod tests {
         assert_eq!(got, small);
         assert!(rx.try_recv().is_err());
         pf.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_jpeg_dimensions_reads_header_only() {
+        let dir = std::env::temp_dir().join(format!("mithril_pf_jpeg_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fake-header.jpg");
+        // SOI + APP0 segment (skipped) + SOF0 declaring 10000x20000 (800 MB RGBA).
+        let bytes = [
+            0xFF, 0xD8, // SOI
+            0xFF, 0xE0, 0x00, 0x06, 0x01, 0x02, 0x03, 0x04, // APP0, length 6 (4 payload bytes)
+            0xFF, 0xC0, 0x00, 0x11, 0x08, 0x4E, 0x20, 0x27, 0x10, // SOF0: h=20000, w=10000
+        ];
+        std::fs::write(&path, bytes).unwrap();
+
+        assert_eq!(header_dimensions(&path), Some((10000, 20000)));
+        assert!(exceeds_cache_budget(&path));
+
+        let real = dir.join("real.jpg");
+        image::RgbImage::from_pixel(16, 8, image::Rgb([10, 20, 30]))
+            .save(&real)
+            .unwrap();
+        assert_eq!(header_dimensions(&real), Some((16, 8)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
