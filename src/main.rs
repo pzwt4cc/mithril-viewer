@@ -674,6 +674,7 @@ impl App {
     }
 
     fn begin_pending(&mut self, kind: WorkKind) -> u64 {
+        self.alt_pending = false;
         self.work_seq += 1;
         let id = self.work_seq;
         self.pending_work = Some(PendingWork {
@@ -1316,7 +1317,7 @@ impl App {
     }
 
     fn copy_image(&mut self) {
-        if self.copying.is_some() || self.pending_work.is_some() {
+        if self.copying.is_some() || self.pending_work.is_some() || self.pending_load.is_some() {
             return;
         }
         let snapshot = self
@@ -1338,22 +1339,29 @@ impl App {
         self.copying = Some(Instant::now());
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
-            let mut clipboard = clipboard;
-            let result = (|| -> Result<String, String> {
-                let base = match snapshot {
-                    Some(img) => img,
-                    None => loader::load(path.as_ref().ok_or("no path")?)
-                        .map_err(|e| e.to_string())?
-                        .image,
-                };
-                let img = if rotation != 0 || flipped {
-                    materialize_transform(base, rotation, flipped)
-                } else {
-                    base
-                };
-                Ok(put_clipboard(&mut clipboard, &img))
-            })();
-            let _ = proxy.send_event(UserEvent::Copied(CopyDone { clipboard, result }));
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut clipboard = clipboard;
+                let result = (|| -> Result<String, String> {
+                    let base = match snapshot {
+                        Some(img) => img,
+                        None => loader::load(path.as_ref().ok_or("no path")?)
+                            .map_err(|e| e.to_string())?
+                            .image,
+                    };
+                    let img = if rotation != 0 || flipped {
+                        materialize_transform(base, rotation, flipped)
+                    } else {
+                        base
+                    };
+                    Ok(put_clipboard(&mut clipboard, &img))
+                })();
+                CopyDone { clipboard, result }
+            }))
+            .unwrap_or_else(|_| CopyDone {
+                clipboard: None,
+                result: Err("copy thread panicked".into()),
+            });
+            let _ = proxy.send_event(UserEvent::Copied(done));
         });
         self.redraw();
     }
@@ -1684,7 +1692,10 @@ impl App {
         let id = self.begin_pending(WorkKind::Crop);
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
-            let res = run_crop_job(job).map(Box::new);
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_crop_job(job).map(Box::new)
+            }))
+            .unwrap_or_else(|_| Err("crop thread panicked".into()));
             let _ = proxy.send_event(UserEvent::WorkDone(
                 id,
                 Box::new(WorkResult::Crop(res)),
@@ -1986,7 +1997,12 @@ impl App {
         let id = self.begin_pending(WorkKind::SaveCopy(goal));
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
-            let done = run_save_copy_job(job);
+            let done =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_save_copy_job(job)))
+                    .unwrap_or_else(|_| SaveCopyDone {
+                        result: Err("save thread panicked".into()),
+                        image: None,
+                    });
             let _ = proxy.send_event(UserEvent::WorkDone(
                 id,
                 Box::new(WorkResult::SaveCopy(done)),
@@ -2054,7 +2070,14 @@ impl App {
         let id = self.begin_pending(WorkKind::Overwrite);
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
-            let done = run_overwrite_job(job);
+            let done =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_overwrite_job(job)))
+                    .unwrap_or_else(|_| OverwriteDone {
+                        result: Err("overwrite thread panicked".into()),
+                        image: None,
+                        transformed: false,
+                        texture: None,
+                    });
             let _ = proxy.send_event(UserEvent::WorkDone(
                 id,
                 Box::new(WorkResult::Overwrite(done)),

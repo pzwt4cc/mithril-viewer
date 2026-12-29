@@ -176,9 +176,12 @@ fn header_dimensions(path: &Path) -> Option<(u32, u32)> {
     if signature == [0xFF, 0xD8] {
         return jpeg_dimensions(&mut reader, len);
     }
-    drop(reader);
-    let reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
-    reader.into_dimensions().ok()
+    reader.seek(SeekFrom::Start(0)).ok()?;
+    image::ImageReader::new(reader)
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
 }
 
 fn jpeg_dimensions<R: Read + Seek>(reader: &mut R, len: u64) -> Option<(u32, u32)> {
@@ -210,6 +213,9 @@ fn jpeg_dimensions<R: Read + Seek>(reader: &mut R, len: u64) -> Option<(u32, u32
             marker,
             0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
         ) {
+            if segment_len < 7 {
+                return None;
+            }
             let mut sof = [0u8; 5];
             reader.read_exact(&mut sof).ok()?;
             let height = u16::from_be_bytes([sof[1], sof[2]]) as u32;
@@ -331,6 +337,14 @@ mod tests {
             .save(&real)
             .unwrap();
         assert_eq!(header_dimensions(&real), Some((16, 8)));
+
+        let bad_sof = dir.join("bad-sof.jpg");
+        std::fs::write(
+            &bad_sof,
+            [0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x04, 0x08, 0x00, 0x10, 0x00, 0x10],
+        )
+        .unwrap();
+        assert_eq!(header_dimensions(&bad_sof), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
