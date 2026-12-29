@@ -90,11 +90,32 @@ fn try_swww_bin(bin: &str, path: &Path) -> bool {
     ) || command_ok(Command::new(bin).arg("img").arg(path))
 }
 
+fn hyprpaper_path_ok(p: &str) -> bool {
+    !p.contains([',', '\n', '\r'])
+}
+
+fn file_uri(path: &Path) -> String {
+    use std::fmt::Write;
+    use std::os::unix::ffi::OsStrExt;
+    let mut uri = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/') {
+            uri.push(b as char);
+        } else {
+            let _ = write!(uri, "%{b:02X}");
+        }
+    }
+    uri
+}
+
 fn try_hyprpaper(path: &Path) -> bool {
     if env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() || !has_tool("hyprctl") {
         return false;
     }
     let p = path.to_string_lossy();
+    if !hyprpaper_path_ok(&p) {
+        return false;
+    }
     if command_ok(
         Command::new("hyprctl")
             .arg("hyprpaper")
@@ -171,7 +192,7 @@ fn try_gnome(path: &Path) -> bool {
     if !is_gtk_de {
         return false;
     }
-    let uri = format!("file://{}", path.to_string_lossy());
+    let uri = file_uri(path);
     let ok_light = command_ok(Command::new("gsettings").args([
         "set",
         "org.gnome.desktop.background",
@@ -277,5 +298,16 @@ mod tests {
         assert!(needs_export(Some(ImageFormat::Png), true));
         assert!(needs_export(Some(ImageFormat::Avif), false));
         assert!(needs_export(None, false));
+    }
+
+    #[test]
+    fn test_file_uri_and_hyprpaper_path() {
+        assert_eq!(
+            file_uri(Path::new("/tmp/my pic#1%2.png")),
+            "file:///tmp/my%20pic%231%252.png"
+        );
+        assert!(hyprpaper_path_ok("/tmp/ok.png"));
+        assert!(!hyprpaper_path_ok("/tmp/bad,name.png"));
+        assert!(!hyprpaper_path_ok("/tmp/bad\nname.png"));
     }
 }

@@ -3710,8 +3710,62 @@ fn run_crop_job(job: CropJob) -> Result<CropOutcome, String> {
     }
 }
 
-fn run_save_copy_job(job: SaveCopyJob) -> SaveCopyDone {
+static TEMP_SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn write_image_atomic(target: &std::path::Path, img: &RgbaImage, fmt: ImageFormat) -> Result<(), String> {
     use std::io::Write;
+
+    let parent = match target.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => std::path::Path::new("."),
+    };
+    let stem = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("image");
+    let existing_perms = std::fs::metadata(target).ok().map(|m| m.permissions());
+    let pid = std::process::id();
+    let (tmp_path, file) = {
+        let mut opened = None;
+        for _ in 0..16 {
+            let seq = TEMP_SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let candidate = parent.join(format!(".{stem}.mithril-tmp-{pid}-{seq}"));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(f) => {
+                    opened = Some((candidate, f));
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        opened.ok_or_else(|| "failed to create temporary save file".to_string())?
+    };
+
+    let res = (|| -> Result<(), String> {
+        let mut w = std::io::BufWriter::new(file);
+        write_image(img, &mut w, fmt)?;
+        w.flush().map_err(|e| e.to_string())?;
+        let file = w.into_inner().map_err(|e| e.to_string())?;
+        if let Some(perms) = existing_perms {
+            let _ = file.set_permissions(perms);
+        }
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        std::fs::rename(&tmp_path, target).map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    res
+}
+
+fn run_save_copy_job(job: SaveCopyJob) -> SaveCopyDone {
 
     if job.direct {
         let result = std::fs::copy(&job.src_path, &job.out_path)
@@ -3739,13 +3793,7 @@ fn run_save_copy_job(job: SaveCopyJob) -> SaveCopyDone {
     } else {
         &raw
     };
-    let result = (|| -> Result<PathBuf, String> {
-        let file = std::fs::File::create(&job.out_path).map_err(|e| e.to_string())?;
-        let mut w = std::io::BufWriter::new(file);
-        write_image(img, &mut w, job.fmt)?;
-        w.flush().map_err(|e| e.to_string())?;
-        Ok(job.out_path.clone())
-    })();
+    let result = write_image_atomic(&job.out_path, img, job.fmt).map(|()| job.out_path.clone());
     SaveCopyDone {
         result,
         image: had_image.then_some(raw),
@@ -3753,7 +3801,6 @@ fn run_save_copy_job(job: SaveCopyJob) -> SaveCopyDone {
 }
 
 fn run_overwrite_job(job: OverwriteJob) -> OverwriteDone {
-    use std::io::Write;
 
     let had_image = job.image.is_some();
     let raw = match job.image {
@@ -3781,13 +3828,7 @@ fn run_overwrite_job(job: OverwriteJob) -> OverwriteDone {
     } else {
         None
     };
-    let result = (|| -> Result<(), String> {
-        let file = std::fs::File::create(&job.path).map_err(|e| e.to_string())?;
-        let mut w = std::io::BufWriter::new(file);
-        write_image(&img, &mut w, job.fmt)?;
-        w.flush().map_err(|e| e.to_string())?;
-        Ok(())
-    })();
+    let result = write_image_atomic(&job.path, &img, job.fmt);
     OverwriteDone {
         result,
         image: (transformed || had_image).then_some(img),
@@ -4046,6 +4087,28 @@ mod tests {
         });
         assert!(done.result.is_ok());
         assert!(done.image.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_write_image_atomic_preserves_original_on_error() {
+        let dir =
+            std::env::temp_dir().join(format!("mithril_atomic_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("orig.png");
+        let original = b"keep-me-intact";
+        std::fs::write(&target, original).unwrap();
+
+        let oversized_ico = RgbaImage::from_pixel(257, 257, image::Rgba([10, 20, 30, 255]));
+        assert!(write_image_atomic(&target, &oversized_ico, ImageFormat::Ico).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+        let img = RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]));
+        write_image_atomic(&target, &img, ImageFormat::Png).unwrap();
+        assert_eq!(loader::load(&target).unwrap().image, img);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

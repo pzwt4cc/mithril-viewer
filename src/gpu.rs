@@ -597,6 +597,9 @@ struct FastTaps {
 
 impl FastTaps {
     fn new(src: u32, dst: u32) -> Option<Self> {
+        if src == 0 || dst == 0 {
+            return None;
+        }
         let srcf = src as f32;
         let scale = srcf / dst as f32;
         let mut start = Vec::with_capacity(dst as usize);
@@ -831,6 +834,8 @@ mod tests {
     #[test]
     fn test_downsample_rgba_preserves_color_and_edges() {
         let solid = RgbaImage::from_pixel(135, 241, image::Rgba([200, 120, 40, 180]));
+        assert!(FastTaps::new(0, 4).is_none());
+        assert!(FastTaps::new(4, 0).is_none());
         let ds = downsample_rgba(&solid, 93, 163);
         assert_eq!(ds.dimensions(), (93, 163));
         for p in ds.pixels() {

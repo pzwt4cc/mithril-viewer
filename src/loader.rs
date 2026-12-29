@@ -17,6 +17,7 @@ use image::{
 use crate::anim::Anim;
 
 const ANIM_MEMORY_LIMIT: usize = 256 * 1024 * 1024;
+const MAX_SVG_BYTES: u64 = 64 * 1024 * 1024;
 
 pub struct Loaded {
     pub image: RgbaImage,
@@ -64,6 +65,52 @@ fn extract_symbol_ids(text: &str) -> Vec<String> {
     ids
 }
 
+fn escape_xml_attr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn read_svg_bytes(path: &Path, limit: u64) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut data = Vec::new();
+    File::open(path)?
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut data)?;
+    if data.len() as u64 > limit {
+        return Err("SVG file exceeds size limit".into());
+    }
+    if data.starts_with(&[0x1f, 0x8b]) {
+        let mut decompressed = Vec::new();
+        if flate2::read::GzDecoder::new(&data[..])
+            .take(limit.saturating_add(1))
+            .read_to_end(&mut decompressed)
+            .is_ok()
+        {
+            if decompressed.len() as u64 > limit {
+                return Err("decompressed SVG exceeds size limit".into());
+            }
+            data = decompressed;
+        }
+    }
+    Ok(data)
+}
+
+fn anim_frame_within_limit(dims: (u32, u32)) -> bool {
+    (dims.0 as u64)
+        .checked_mul(dims.1 as u64)
+        .and_then(|p| p.checked_mul(4))
+        .is_some_and(|b| b <= ANIM_MEMORY_LIMIT as u64)
+}
+
 fn synthesize_symbols_grid(text: &str, ids: &[String]) -> Option<String> {
     if ids.is_empty() {
         return None;
@@ -95,10 +142,11 @@ fn synthesize_symbols_grid(text: &str, ids: &[String]) -> Option<String> {
         let row = i / cols;
         let x = col as f32 * cell_size + pad;
         let y = row as f32 * cell_size + pad;
+        let esc = escape_xml_attr(id);
         let _ = write!(
             out,
             r##"<use href="#{}" xlink:href="#{}" x="{}" y="{}" width="{}" height="{}"/>"##,
-            id, id, x, y, icon_size, icon_size
+            esc, esc, x, y, icon_size, icon_size
         );
     }
     out.push_str("</g></svg>");
@@ -107,16 +155,7 @@ fn synthesize_symbols_grid(text: &str, ids: &[String]) -> Option<String> {
 
 #[allow(clippy::manual_checked_ops)]
 fn load_svg(path: &Path) -> Result<Loaded, Box<dyn Error>> {
-    let mut data = std::fs::read(path)?;
-    if data.starts_with(&[0x1f, 0x8b]) {
-        let mut decompressed = Vec::new();
-        if flate2::read::GzDecoder::new(&data[..])
-            .read_to_end(&mut decompressed)
-            .is_ok()
-        {
-            data = decompressed;
-        }
-    }
+    let data = read_svg_bytes(path, MAX_SVG_BYTES)?;
     let fontdb = if data.windows(5).any(|w| w == b"<text" || w == b"<tspa") {
         FONT_DB.clone()
     } else {
@@ -208,7 +247,9 @@ pub fn load(path: &Path) -> Result<Loaded, Box<dyn Error>> {
         Some(ImageFormat::Gif) => {
             buf.rewind()?;
             let decoder = GifDecoder::new(&mut buf)?;
-            if let Some(loaded) = load_animated(decoder, ImageFormat::Gif)? {
+            if anim_frame_within_limit(decoder.dimensions())
+                && let Some(loaded) = load_animated(decoder, ImageFormat::Gif)?
+            {
                 return Ok(loaded);
             }
         }
@@ -216,7 +257,9 @@ pub fn load(path: &Path) -> Result<Loaded, Box<dyn Error>> {
             buf.rewind()?;
             let decoder = PngDecoder::new(&mut buf)?;
             if decoder.is_apng().unwrap_or(false) {
-                if let Some(loaded) = load_animated(decoder.apng()?, ImageFormat::Png)? {
+                if anim_frame_within_limit(decoder.dimensions())
+                    && let Some(loaded) = load_animated(decoder.apng()?, ImageFormat::Png)?
+                {
                     return Ok(loaded);
                 }
             } else {
@@ -227,7 +270,9 @@ pub fn load(path: &Path) -> Result<Loaded, Box<dyn Error>> {
             buf.rewind()?;
             let decoder = WebPDecoder::new(&mut buf)?;
             if decoder.has_animation() {
-                if let Some(loaded) = load_animated(decoder, ImageFormat::WebP)? {
+                if anim_frame_within_limit(decoder.dimensions())
+                    && let Some(loaded) = load_animated(decoder, ImageFormat::WebP)?
+                {
                     return Ok(loaded);
                 }
             } else {
@@ -263,7 +308,9 @@ fn decode_static(
             && decoder.total_bytes() == rgb_len as u64
         {
             // Read RGB8 directly into the final RGBA8 buffer and expand backwards in-place to avoid holding both.
-            let mut buf = vec![0u8; rgba_len];
+            let mut buf = Vec::new();
+            buf.try_reserve_exact(rgba_len)?;
+            buf.resize(rgba_len, 0);
             decoder.read_image(&mut buf[..rgb_len])?;
             for i in (0..pixels).rev() {
                 let s = i * 3;
@@ -386,6 +433,25 @@ mod tests {
         let loaded = load(Path::new("assets/logo.svg")).expect("failed to load svg");
         assert!(loaded.image.width() > 0);
         assert!(loaded.image.height() > 0);
+    }
+
+    #[test]
+    fn test_svg_bomb_limit_and_xml_escape() {
+        use std::io::Write;
+        assert_eq!(escape_xml_attr(r#"a"b&c<d>e'f"#), "a&quot;b&amp;c&lt;d&gt;e&apos;f");
+        assert!(!anim_frame_within_limit((10_000, 10_000)));
+        assert!(anim_frame_within_limit((1000, 1000)));
+
+        let path = std::env::temp_dir().join(format!("mithril_svg_bomb_{}.svgz", std::process::id()));
+        let mut gz = flate2::write::GzEncoder::new(
+            File::create(&path).unwrap(),
+            flate2::Compression::fast(),
+        );
+        gz.write_all(&vec![b'a'; 2048]).unwrap();
+        gz.finish().unwrap();
+        assert!(read_svg_bytes(&path, 1024).is_err());
+        assert_eq!(read_svg_bytes(&path, 4096).unwrap().len(), 2048);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

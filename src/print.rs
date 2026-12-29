@@ -1,10 +1,15 @@
 use std::{
-    env, fs,
-    os::fd::AsFd,
-    path::Path,
+    env,
+    fs::{self, OpenOptions},
+    io::Write,
+    os::{fd::AsFd, unix::fs::OpenOptionsExt},
+    path::{Path, PathBuf},
     process::Command,
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+static TEMP_PDF_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use image::{DynamicImage, RgbaImage};
 
@@ -175,13 +180,38 @@ fn try_native(path: &Path) -> Result<bool, String> {
     Err("no print portal or lp available".into())
 }
 
+fn write_temp_pdf(pdf: &[u8]) -> Result<PathBuf, String> {
+    let dir = env::temp_dir();
+    let pid = std::process::id();
+    for _ in 0..16 {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let seq = TEMP_PDF_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("mithril-print-{pid}-{stamp}-{seq}.pdf"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                if let Err(e) = file.write_all(pdf).and_then(|()| file.flush()) {
+                    let _ = fs::remove_file(&path);
+                    return Err(e.to_string());
+                }
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("failed to create unique temporary PDF".into())
+}
+
 pub fn print_image(img: &RgbaImage, title: &str) -> Result<bool, String> {
     let pdf = image_to_pdf(img)?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let path = env::temp_dir().join(format!("mithril-print-{stamp}.pdf"));
-    fs::write(&path, &pdf).map_err(|e| e.to_string())?;
+    let path = write_temp_pdf(&pdf)?;
 
     let is_flatpak = Path::new("/.flatpak-info").exists();
     let res = if is_flatpak {
@@ -217,5 +247,16 @@ mod tests {
         let pdf = image_to_pdf(&img).expect("pdf generation should succeed");
         assert!(pdf.starts_with(b"%PDF-1.4"));
         assert!(pdf.ends_with(b"%%EOF\n") || pdf.ends_with(b"%%EOF"));
+    }
+
+    #[test]
+    fn test_write_temp_pdf_private_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = write_temp_pdf(b"%PDF-1.4
+%%EOF
+").unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let _ = fs::remove_file(&path);
     }
 }
