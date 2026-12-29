@@ -43,6 +43,10 @@ fn detect() -> Option<String> {
     None
 }
 
+pub fn is_supported(code: &str) -> bool {
+    BUNDLED.iter().any(|(c, _)| *c == code)
+}
+
 pub fn init(preferred: Option<&str>) {
     let english = ENGLISH.get_or_init(|| table("en").unwrap_or_default());
     let code = preferred

@@ -60,6 +60,7 @@ use menu::{Action, Menu};
 use prefetch::Prefetcher;
 use modal::{BarAction, CropBar, CropField, Dialog, DialogAction};
 use nav::first_image;
+use theme::ThemeMode;
 use ui::{draw_header, draw_sidebar, draw_start};
 use view::{View, fill_scale, fit_scale};
 use wayland_gestures::{GestureEvent, WaylandGestures};
@@ -325,6 +326,7 @@ struct App {
     load_lock: Arc<Mutex<()>>,
     spinner_phase: f32,
     startup_load: Option<std::thread::JoinHandle<StartupLoad>>,
+    start_fullscreen: bool,
 }
 
 struct StartupLoad {
@@ -548,6 +550,7 @@ impl App {
             load_lock: Arc::new(Mutex::new(())),
             spinner_phase: 0.0,
             startup_load: None,
+            start_fullscreen: false,
             clipboard: None,
             exit_requested: false,
             picking: false,
@@ -2861,6 +2864,10 @@ impl ApplicationHandler<UserEvent> for App {
                     self.proxy.clone(),
                     UserEvent::WaylandGesture,
                 );
+                if self.start_fullscreen {
+                    self.start_fullscreen = false;
+                    window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                }
                 window.request_redraw();
                 self.window = Some(window);
                 self.gpu = Some(gpu);
@@ -3837,13 +3844,171 @@ fn run_overwrite_job(job: OverwriteJob) -> OverwriteDone {
     }
 }
 
+const CLI_HELP: &str = "\
+Mithril Viewer - fast, minimal GPU-accelerated image viewer
+
+Usage:
+  mithril-viewer [OPTIONS] [PATH]
+
+Arguments:
+  [PATH]  Image file or directory to open
+
+Options:
+  -f, --fullscreen   Start in fullscreen mode
+  -F, --fit          Fit image to window for this session
+  -t, --theme MODE   Override theme (system, neutral, dark, light)
+  -l, --lang CODE    Override language (auto, en, ru, uk, de, fr, es, zh)
+  -h, --help         Print this help and exit
+  -V, --version      Print version and exit
+      --             Treat remaining arguments as paths
+";
+
+#[derive(Default, Debug, PartialEq, Eq)]
+struct CliOptions {
+    path: Option<PathBuf>,
+    fullscreen: bool,
+    fit: bool,
+    theme: Option<ThemeMode>,
+    lang: Option<Option<String>>,
+    help: bool,
+    version: bool,
+}
+
+fn parse_theme_flag(val: &str) -> Result<ThemeMode, String> {
+    match val.trim().to_ascii_lowercase().as_str() {
+        "system" => Ok(ThemeMode::System),
+        "neutral" => Ok(ThemeMode::Neutral),
+        "dark" => Ok(ThemeMode::Dark),
+        "light" => Ok(ThemeMode::Light),
+        other => Err(format!("invalid theme '{other}' (expected system, neutral, dark, light)")),
+    }
+}
+
+fn parse_lang_flag(val: &str) -> Result<Option<String>, String> {
+    let code = val.trim().to_ascii_lowercase();
+    if code == "auto" {
+        return Ok(None);
+    }
+    if i18n::is_supported(&code) {
+        return Ok(Some(code));
+    }
+    Err(format!(
+        "invalid language '{code}' (expected auto, en, ru, uk, de, fr, es, zh)"
+    ))
+}
+
+fn parse_cli<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Result<CliOptions, String> {
+    let mut opts = CliOptions::default();
+    let mut iter = args.into_iter();
+    let mut positional_only = false;
+
+    while let Some(arg) = iter.next() {
+        if !positional_only && arg == "--" {
+            positional_only = true;
+            continue;
+        }
+        if !positional_only && let Some(s) = arg.to_str() {
+            match s {
+                "-h" | "--help" => {
+                    opts.help = true;
+                    return Ok(opts);
+                }
+                "-V" | "--version" => {
+                    opts.version = true;
+                    return Ok(opts);
+                }
+                "-f" | "--fullscreen" => {
+                    opts.fullscreen = true;
+                    continue;
+                }
+                "-F" | "--fit" => {
+                    opts.fit = true;
+                    continue;
+                }
+                "-t" | "--theme" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| format!("missing value for {s}"))?;
+                    let val = val
+                        .to_str()
+                        .ok_or_else(|| format!("invalid UTF-8 value for {s}"))?;
+                    opts.theme = Some(parse_theme_flag(val)?);
+                    continue;
+                }
+                "-l" | "--lang" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| format!("missing value for {s}"))?;
+                    let val = val
+                        .to_str()
+                        .ok_or_else(|| format!("invalid UTF-8 value for {s}"))?;
+                    opts.lang = Some(parse_lang_flag(val)?);
+                    continue;
+                }
+                _ if let Some(val) = s.strip_prefix("--theme=") => {
+                    opts.theme = Some(parse_theme_flag(val)?);
+                    continue;
+                }
+                _ if let Some(val) = s.strip_prefix("--lang=") => {
+                    opts.lang = Some(parse_lang_flag(val)?);
+                    continue;
+                }
+                _ if s.starts_with('-') && s != "-" => {
+                    return Err(format!("unknown option: {s}"));
+                }
+                _ => {}
+            }
+        }
+        if opts.path.is_some() {
+            return Err(format!("unexpected argument: {}", arg.to_string_lossy()));
+        }
+        opts.path = Some(PathBuf::from(arg));
+    }
+    Ok(opts)
+}
+
 fn main() {
-    let config = config::load();
+    let cli = match parse_cli(std::env::args_os().skip(1)) {
+        Ok(opts) => opts,
+        Err(e) => {
+            eprintln!("mithril-viewer: {e}\nTry 'mithril-viewer --help' for more information.");
+            std::process::exit(2);
+        }
+    };
+    if cli.help {
+        print!("{CLI_HELP}");
+        return;
+    }
+    if cli.version {
+        println!("mithril-viewer {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+
+    let mut config = config::load();
+    if let Some(t) = cli.theme {
+        config.theme = t;
+    }
+    if let Some(lang) = cli.lang {
+        config.language = lang;
+    }
+    if cli.fit {
+        config.fit_to_window = true;
+    }
     theme::init(config.theme);
     i18n::init(config.language.as_deref());
 
+    let initial_path = match cli.path {
+        Some(p) if p.is_dir() => match first_image(&p) {
+            Some(first) => Some(first),
+            None => {
+                eprintln!("mithril-viewer: no supported images found in {}", p.display());
+                std::process::exit(1);
+            }
+        },
+        other => other,
+    };
+
     // Decode the initial image and scan its folder while fonts, event loop, and EGL initialize.
-    let initial_path = std::env::args_os().nth(1).map(PathBuf::from);
     let startup_load = initial_path.clone().map(|path| {
         std::thread::spawn(move || {
             let loaded = loader::load(&path)
@@ -3873,6 +4038,7 @@ fn main() {
     let mut app = App::new(font, config, event_loop.create_proxy());
     app.path = initial_path;
     app.startup_load = startup_load;
+    app.start_fullscreen = cli.fullscreen;
 
     event_loop.run_app(&mut app).unwrap();
 }
@@ -4110,5 +4276,32 @@ mod tests {
         assert_eq!(loader::load(&target).unwrap().image, img);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_parse_cli_flags_and_errors() {
+        let os = |xs: &[&str]| xs.iter().map(|s| std::ffi::OsString::from(*s)).collect::<Vec<_>>();
+
+        assert!(parse_cli(os(&["-h"])).unwrap().help);
+        assert!(parse_cli(os(&["--help"])).unwrap().help);
+        assert!(parse_cli(os(&["-V"])).unwrap().version);
+        assert!(parse_cli(os(&["--version"])).unwrap().version);
+
+        let parsed = parse_cli(os(&["-f", "-F", "-t", "dark", "--lang=ru", "--", "-odd.png"])).unwrap();
+        assert!(parsed.fullscreen);
+        assert!(parsed.fit);
+        assert_eq!(parsed.theme, Some(ThemeMode::Dark));
+        assert_eq!(parsed.lang, Some(Some("ru".into())));
+        assert_eq!(parsed.path, Some(PathBuf::from("-odd.png")));
+
+        let parsed = parse_cli(os(&["--theme=light", "-l", "auto"])).unwrap();
+        assert_eq!(parsed.theme, Some(ThemeMode::Light));
+        assert_eq!(parsed.lang, Some(None));
+
+        assert!(parse_cli(os(&["--nope"])).is_err());
+        assert!(parse_cli(os(&["--theme"])).is_err());
+        assert!(parse_cli(os(&["--theme=pink"])).is_err());
+        assert!(parse_cli(os(&["--lang=xx"])).is_err());
+        assert!(parse_cli(os(&["a.png", "b.png"])).is_err());
     }
 }
