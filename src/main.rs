@@ -707,6 +707,10 @@ impl App {
     }
 
     fn prefetch_neighbors(&mut self) {
+        // Defer neighbor decode until the active preview is replaced by the full image.
+        if self.preview_active {
+            return;
+        }
         let n = self.siblings.len();
         if n < 2 {
             self.prefetcher.clear();
@@ -774,7 +778,9 @@ impl App {
         self.drag_hide = Fade::new(0.0);
         self.dragging = false;
         self.click_tracker.clear();
-        if !from_preview {
+        if from_preview {
+            self.prefetch_neighbors();
+        } else {
             self.view = View::new(self.config.fit_to_window);
             self.angle = Fade::new(0.0);
             self.appear = Fade { v: 0.0, to: 1.0 };
